@@ -17,15 +17,21 @@ export async function readZCodeSourceLock(signal: AbortSignal): Promise<{ cliVer
 
 export async function zcodeRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
   const { cliVersion, commit } = await readZCodeSourceLock(signal);
-  return {
-    id: `zcode:${cliVersion}:${commit}`,
-    cacheName: `zcode-${cliVersion}`,
-    files: [
+  const launcherFiles = [
       ...taskResourceFiles(),
-      ...["package.json", "package-lock.json", "source-lock.json", "install.mjs", "launch.mjs", "cli.mjs"]
+      ...["launch.mjs", "cli.mjs"]
         .map(target => ({ source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target })),
       { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
       { source: fileURLToPath(new URL("../shared/assets/stage-attachments.mjs", import.meta.url)), target: "stage-attachments.mjs" },
+    ];
+  return {
+    id: `zcode:${cliVersion}:${commit}`,
+    cacheName: `zcode-${cliVersion}`,
+    launcherFiles,
+    files: [
+      ...launcherFiles,
+      ...["package.json", "package-lock.json", "source-lock.json", "install.mjs"]
+        .map(target => ({ source: fileURLToPath(new URL("./assets/" + target, import.meta.url)), target })),
     ],
     commands: [
       { executable: "npm", args: ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"] },

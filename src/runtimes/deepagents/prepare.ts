@@ -6,6 +6,7 @@ import { loadAttachments, requireInputModalities } from "../multimodal/input.js"
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, posix } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 
 import type { EnvironmentSession } from "../../core/contracts/environment.js";
@@ -43,6 +44,7 @@ export async function prepareDeepagentsDocker(
   const factoryModule = candidate.factoryModule;
   if (!factoryModule) throw new AgentBundleError("CONFIG_INVALID", "DeepAgents bundle has no verified run factory");
   const runtime = session.runtime!;
+  const version = preparation.harnessVersion ?? DEEPAGENTS_VERSION;
   if (runtime.persistent)
     throw new AgentBundleError("ENV_RUNTIME_INSTALL_FAILED", "deepagents docker preparation requires the docker environment");
   const root = runtime.root;
@@ -54,7 +56,7 @@ export async function prepareDeepagentsDocker(
   const start = session.start.bind(session);
   const command = (args: string[]) => ({
     executable: "node",
-    args: [posix.join(root, "agentbundle", "run.mjs"), "--json", ...args, "--harness-version", DEEPAGENTS_VERSION],
+    args: [posix.join(root, "agentbundle", "run.mjs"), "--json", ...args, "--harness-version", version],
     cwd: root,
     env: preparation.network?.environment("runtime", containerEnv, "container") ?? containerEnv,
     inheritEnv: false,
@@ -78,10 +80,10 @@ export async function prepareDeepagentsDocker(
       context.signal,
     )
   ).trim();
-  if (probed !== DEEPAGENTS_VERSION) {
+  if (probed !== version) {
     throw new AgentBundleError(
       "SOURCE_CHANGED",
-      `the installed deepagents version ${JSON.stringify(probed)} does not match the pinned ${DEEPAGENTS_VERSION}`,
+      `the installed deepagents version ${JSON.stringify(probed)} does not match ${version}`,
     );
   }
   // openai/truststore verifies against the system CA store, which slim task
@@ -163,7 +165,7 @@ export async function prepareDeepagentsDocker(
 }
 
 export async function prepareDeepagentsLocal(
-  preparation: BundlePreparation,
+  preparation: BundlePreparation & { deepagentsTarget?: string },
   session: EnvironmentSession,
   context: AttemptContext,
   candidate: VerifiedBundle,
@@ -197,6 +199,7 @@ export async function prepareDeepagentsLocal(
   const cli = join(runtime.root, "agentbundle", "run.mjs");
   const runner = join(runtime.root, "deepagents", "runner.py");
   const constraints = join(runtime.root, "deepagents", "constraints.txt");
+  const version = preparation.harnessVersion ?? DEEPAGENTS_VERSION;
   const env = {
     ...runtimeProcessEnvironment(),
     HOME: state,
@@ -216,7 +219,7 @@ export async function prepareDeepagentsLocal(
   const start = session.start.bind(session);
   const command = (args: string[]) => ({
     executable: node,
-    args: [cli, "--json", ...args, "--harness-version", DEEPAGENTS_VERSION],
+    args: [cli, "--json", ...args, "--harness-version", version],
     cwd: runtime.root,
     env: preparation.network?.environment("runtime", env, runtime.persistent ? "host" : "container") ?? env,
     inheritEnv: false,
@@ -224,6 +227,11 @@ export async function prepareDeepagentsLocal(
   });
   const release = await acquireRuntimeLock(join(stateRoot, `${identity}.lock`), context.signal);
   try {
+    if (preparation.deepagentsTarget !== undefined) {
+      const override = join(stateRoot, `${identity}.constraints.txt`);
+      await writeFile(override, `deepagents @ ${pathToFileURL(join(runtime.root, preparation.deepagentsTarget)).href}\n`, { mode: 0o600 });
+      env.UV_CONSTRAINT = env.PIP_CONSTRAINT = override;
+    }
     // uv venv refuses to create a venv into an existing directory, so the
     // identity marker is claimed only once the CLI materialized the home;
     // the cross-process lock covers concurrent first installs.
@@ -285,10 +293,10 @@ export async function prepareDeepagentsLocal(
         context.signal,
       )
     ).trim();
-    if (probed !== DEEPAGENTS_VERSION) {
+    if (probed !== version) {
       throw new AgentBundleError(
         "SOURCE_CHANGED",
-        `the installed deepagents version ${JSON.stringify(probed)} does not match the pinned ${DEEPAGENTS_VERSION}`,
+        `the installed deepagents version ${JSON.stringify(probed)} does not match ${version}`,
       );
     }
     context.signal.throwIfAborted();

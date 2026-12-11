@@ -19,7 +19,7 @@
 | `arsi-evaluator benchmark list` | 列出已注册 Benchmark 的版本、默认版本和场景。用 `--json` 输出结构化数据。 | `--json`, `--patch <path>` |
 | `arsi-evaluator benchmark info <name>` | 查看指定 Benchmark 的详情及各版本解析后的设置。 | `--patch <path>` |
 | `arsi-evaluator init --benchmark <name> --output <yaml>` | 从指定 Benchmark 的默认配置生成实验 YAML。目标文件已存在时保留原文件。 | `--patch <path>` |
-| `arsi-evaluator inspect <yaml>` | 显示解析后的实验配置与网络设置。该命令跳过下载和网络探测。 | `--patch <path>`, `--network <yaml>` |
+| `arsi-evaluator inspect <yaml>` | 显示解析后的实验配置、网络设置和 `solverRuntime`。无法识别所选来源时输出诊断并返回 `2`。该命令离线识别，不执行安装或构建。 | `--patch <path>`, `--network <yaml>` |
 
 ## 准备环境与清理镜像
 
@@ -41,6 +41,8 @@
 | `arsi-evaluator report <run-dir>` | 从已保存结果离线重建指标和 `report.md`，无需模型 API key。 | — |
 
 `--dry-run` 与 `--resume` 互斥。 [网络补测条件](../network-retry.zh-CN.md#命令)
+
+`inspect` 和 `run --dry-run` 离线识别显式来源，不执行自定义构建。`protocol: pending` 表示运行前还需探测。支持预热的 Benchmark 可用 `warmup` 验证安装。`run --resume` 会核对当前来源，若出现 `SOURCE_CHANGED`，请还原原始输入或新建实验。`retry` 对符合条件的失败任务读取原运行保留的快照和锁。详见 [Solver 配置](../solvers.zh-CN.md)。
 
 ## Tracer
 

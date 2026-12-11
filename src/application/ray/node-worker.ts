@@ -22,6 +22,7 @@ import { safeTaskKey } from "../../core/artifacts/artifacts.js";
 import { TransferClient } from "../../infrastructure/transfer/client.js";
 import { validateUploadManifest } from "../../infrastructure/transfer/protocol.js";
 import { assertWorkerVersions, localizePortableSelection, validateRemoteJob } from "../../infrastructure/ray/protocol.js";
+import { solverRuntimeReference } from "../../infrastructure/ray/solver-runtime-input.js";
 import { parseNodeConfig, type NodeConfig } from "../../infrastructure/ray/node-config.js";
 import { ProgressPublisher } from "../../core/progress/progress-wire.js";
 import { progressOperation } from "../../core/progress/progress-operation.js";
@@ -106,6 +107,19 @@ export async function executeRemoteNode(input: unknown, node: NodeConfig, token:
   try {
     const benchmark = localizePortableSelection(remote.safeConfig.benchmark, "benchmark", node, lookup);
     const environment = localizePortableSelection(remote.safeConfig.environment, "environment", node, lookup);
+    const solver = localizePortableSelection(remote.safeConfig.solver, "solver", node, lookup);
+    let binding;
+    const reference = remote.solverRuntime ?? solverRuntimeReference(solver);
+    const selection = solver.config.runtime;
+    if (!reference && selection && typeof selection === "object" && ("path" in selection || "source" in selection) &&
+        lookup("solver", solver.name)?.solverRuntimeInput)
+      throw new TypeError("Ray worker requires the submitted solver runtime archive");
+    if (reference) {
+      if (environment.name !== "docker" || !lookup("solver", solver.name)?.solverRuntimeInput)
+        throw new TypeError("Ray solver archive requires a supported Docker Solver");
+      const source = await client.solverRuntime(join(node.outputRoot, "solver-runtime-inputs"), reference.digest, cancellation.signal);
+      binding = { ...reference, file: source + ".tar.gz", path: join(source, reference.entry) };
+    }
     const service = remote.safeConfig.solver.service;
     const config: LoadedConfig = {
       ...(remote.safeConfig.network ? { network: restoreNetworkTemplate(remote.safeConfig.network.template, process.env), benchmarkName: remote.safeConfig.network.benchmarkName } : {}),
@@ -114,7 +128,7 @@ export async function executeRemoteNode(input: unknown, node: NodeConfig, token:
         services: Object.fromEntries(Object.entries(bindings).map(([name, binding]) => [name, binding.model])),
         benchmark,
         environment,
-        solver: localizePortableSelection(remote.safeConfig.solver, "solver", node, lookup),
+        solver,
         ...(remote.safeConfig.verifier ? { verifier: localizePortableSelection(remote.safeConfig.verifier, "verifier", node, lookup) } : {}),
         metrics: [...DEFAULT_METRICS],
         reporter: { name: "markdown", config: {} },
@@ -136,7 +150,7 @@ export async function executeRemoteNode(input: unknown, node: NodeConfig, token:
     const components = await createRunComponents(registry, config, node.configDirectory, message => {
       if (warnings.size < 8) warnings.add(redactDiagnostic(message, secrets)
         .replace(/[\u0000-\u001f\u007f]/gu, " ").slice(0, 4096));
-    }, remote.imageConfigFingerprint);
+    }, remote.imageConfigFingerprint, binding ? { solverRuntimeBinding: binding } : {});
     const solverProvenance = await resolveSolverProvenance(components.solver, cancellation.signal, [
       ...secrets,
       token,

@@ -1,3 +1,4 @@
+import { recordSelectedCli } from "./runtimes/shared/assets/selected-cli.mjs";
 import { nativeMcpConfig, stageSkills, taskServers } from "./runtimes/shared/assets/task-resources.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -8,6 +9,7 @@ import { stageAttachments } from "./stage-attachments.mjs";
 
 const [home, entry] = process.argv.slice(2);
 const input = JSON.parse(readFileSync(0, "utf8"));
+recordSelectedCli(import.meta.dirname, input.outputDir);
 const { apiKey, api, baseUrl, model, inputModalities, maxTokens, contextWindow, reasoningEffort, prompt, token, media = [], toolPolicy = {} } = input;
 const settings = join(home, ".zcode", "cli");
 await mkdir(home, { mode: 0o700 });

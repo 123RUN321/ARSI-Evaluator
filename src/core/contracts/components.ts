@@ -8,6 +8,8 @@ import type { Solver } from "./solver.js";
 import type { RunManifest } from "./result.js";
 
 export type RunComponents = {
+  runtimeReference?: { digest: string; entry: string };
+  retainRuntime?(directory: string, signal: AbortSignal): Promise<void>;
   benchmark: Benchmark;
   environment: Environment;
   solver: Solver;

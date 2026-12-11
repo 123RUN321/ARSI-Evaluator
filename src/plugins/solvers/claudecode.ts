@@ -1,3 +1,4 @@
+import type { NativeRuntimeProvider } from "../../runtimes/shared/native-solver-source.js";
 import { parseAgentOptions, type AgentLimits } from "./agent-limits.js";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -33,7 +34,8 @@ export class ClaudeCodeSolver implements Solver {
   readonly inputModalities = ["text", "image", "pdf"] as const;
   private readonly endpoint: string;
 
-  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy & Pick<AgentLimits, "maxTurns"> = {}) {
+  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy & Pick<AgentLimits, "maxTurns"> = {},
+    private readonly provider?: NativeRuntimeProvider) {
     const { model } = binding;
     if (model.api !== "anthropic-messages") throw new TypeError("claudecode requires api: anthropic-messages on its selected service");
     this.endpoint = messagesEndpoint(model.endpoint);
@@ -47,12 +49,14 @@ export class ClaudeCodeSolver implements Solver {
     return [{ name: "node", version: "24.x", platform: "any" }, { name: "shell", version: "any", platform: "any" }];
   }
 
-  runtimeInstallation = claudeCodeRuntimeInstallation;
+  runtimeInstallation = (signal: AbortSignal) =>
+    this.provider?.runtimeInstallation(signal) ?? claudeCodeRuntimeInstallation(signal);
 
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
     signal.throwIfAborted();
     const { maxTurns, ...tools } = this.policy;
-    return { ...toolPolicyProvenance(tools, "claudecode-native"), claudeCodeVersion: CLAUDE_CODE_VERSION,
+    return { ...toolPolicyProvenance(tools, "claudecode-native"),
+      ...(this.provider ? await this.provider.provenance(signal) : { claudeCodeVersion: CLAUDE_CODE_VERSION }),
       ...(maxTurns === undefined ? {} : { maxTurns: String(maxTurns) }) };
   }
 

@@ -1,4 +1,7 @@
-import { access, mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { installedDependencyDigest } from "../shared/runtime-resolver.js";
+import { installedPackageDigest, packageRoot, readPackage } from "../shared/runtime-source.js";
+import { access, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -6,6 +9,35 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cliOutput, AgentBundleError } from "../agentbundle/cli.js";
 import { startLocalProcess } from "../../infrastructure/process/local.js";
+
+// Match the module base and exports used by multimodal-runner.mjs without importing user code.
+export async function localDshMedia(entry: string, version: string) {
+  const require = createRequire(entry);
+  const packages: string[] = [];
+  let diagnostic: string | undefined;
+  for (const [name, suffix] of [["@deepseek-ai/dsh-sdk-client", ""], ["@deepseek-ai/dsh-llm", "/assistant-stream"]] as const) {
+    let target: string;
+    try {
+      target = require.resolve(name + suffix);
+    } catch {
+      diagnostic ??= `DSH image input requires ${name}@${version} (${name + suffix}) alongside the selected CLI`;
+      break;
+    }
+    const root = await packageRoot(target, name);
+    const actual = root && (await readPackage(root))?.version;
+    if (root) packages.push(root);
+    if (actual !== version) diagnostic ??= `DSH image input requires ${name}@${version}, found ${actual ?? "unknown"}`;
+  }
+  return { packages, diagnostic };
+}
+
+export async function localDshIdentity(entry: string, version: string, signal: AbortSignal) {
+  const root = await packageRoot(entry, "@deepseek-ai/dsh");
+  const media = await localDshMedia(entry, version);
+  const hash = createHash("sha256").update(await readFile(entry, { signal }));
+  if (root) hash.update(await installedPackageDigest(root, signal));
+  return { source: hash.digest("hex"), dependencies: await installedDependencyDigest(root, signal, media.packages) };
+}
 
 export type LocalDsh = {
   source: "DSH_BIN" | "DSH_CHECKOUT" | "PATH";

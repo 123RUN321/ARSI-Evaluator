@@ -64,7 +64,7 @@ export function parseCommand(argv: string[], extensions: CliExtensions = { comma
     return { overrides, ...networkOptions(opts), ...(opts.patch === undefined ? {} : { patchPath: resolve(opts.patch) }) };
   };
   for (const name of ["run", "warmup", "doctor", "inspect"] as const) {
-    const cmd = network(patch(program.command(name).description(name === "run" ? "Execute an experiment and save results" : name === "warmup" ? "Prepare task images and runtimes without solving tasks" : name === "inspect" ? "Show resolved experiment and network settings without download probes" : "Check experiment configuration, runtime prerequisites, and network connectivity")
+    const cmd = network(patch(program.command(name).description(name === "run" ? "Execute an experiment and save results" : name === "warmup" ? "Prepare task images and runtimes without solving tasks" : name === "inspect" ? "Show resolved experiment, network settings and solver source without downloads" : "Check experiment configuration, runtime prerequisites, and network connectivity")
       .argument("<yaml>", "Experiment YAML file")));
     if (name === "run") model(cmd);
     if (name === "run" || name === "warmup") {

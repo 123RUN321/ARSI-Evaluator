@@ -7,6 +7,8 @@ import { readFile, realpath, rm } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { checkedPath, verifyFileManifest } from "../../core/artifacts/artifacts.js";
 import { validateTransferToken } from "./https.js";
+import { materializeRuntimeArchive, receiveRuntimeArchive, solverArchiveRequest } from "../ray/solver-runtime-input.js";
+import { retryNetworkOperation } from "../network/retry.js";
 import {
   TransferError,
   transferId,
@@ -46,6 +48,15 @@ export class TransferClient {
       (options.timeoutMs ?? 60_000) < 1
     )
       throw new TransferError("CONFIG_INVALID", "Invalid transfer retry or timeout budget");
+  }
+  async solverRuntime(root: string, digest: string, signal: AbortSignal): Promise<string> {
+    return materializeRuntimeArchive(root, digest, signal, () => retryNetworkOperation(async () => {
+      const active = AbortSignal.any([signal, AbortSignal.timeout(300_000)]);
+      const { outgoing, response } = solverArchiveRequest(new URL(`/v1/solver-runtime/${digest}`, this.endpoint),
+        { method: "GET", ca: this.options.ca, headers: { authorization: `Bearer ${this.options.token}` } }, active);
+      outgoing.end();
+      return receiveRuntimeArchive(root, digest, await response, active);
+    }, { signal, context: { phase: "prepare", component: "scheduler", operation: "solver-runtime-download" } }));
   }
   private async call(
     method: string,

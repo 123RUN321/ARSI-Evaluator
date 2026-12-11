@@ -6,6 +6,8 @@ This guide describes current module responsibilities, calls, and resource owners
 
 Experiment commands dispatch diagnostics and offline previews to the selected component registrations. Plugins interpret their own configuration and own their probes and command arguments. [Extend doctor and inspect](plugins.en.md#extend-doctor-and-inspect)
 
+Solvers can register offline runtime inspection and an inventory of files to transfer with Ray. Runtime adapters identify the selected source and produce a `RuntimeInstallation`. Environments install it and run probes for the task platform. Ray distributes source files by content digest and resolves the input on each worker before creating the Solver.
+
 ## Directory Responsibilities
 
 | Location | Behavior and entry points |
@@ -81,6 +83,12 @@ Benchmark prepares public input and private verification material. Solver receiv
 The optional `Benchmark.validatePrerequisites()` hook can read a store snapshot after task preparation and before attempt environment allocation. AgentX uses it to require persisted formal measurements before starting dependent diagnostic runs.
 
 Offline reports use [application/report/](../../src/application/report) to load the Metrics and Reporter registration entries separately, read saved results, and invoke the selected components without loading the full built-in registration entry or running Solver again. Third-party reporting components use the same loadPluginModule function and retain checks against their saved plugin versions. Evidence format changes require checking readers, resume, Metrics, and Reporter together.
+
+### Solver runtime inputs
+
+Cordis Solver factories inject runtime providers. Each CLI declares its source, entry and probes in `adapter.ts` and owns its builder under `assets`. Shared code collects Git or directory inputs and prepares locks. Installation and provenance share a single resolution. The plugin lifecycle releases staging resources. SimpleAgent and AgentBundle share Pi SDK selection while Bundle identity stays separate.
+
+The submitter stages explicit inputs through `solverRuntimeInput`. Portable configuration preserves the selection. The `solverRuntime` field carries the archive digest and relative entry. Coordinators and workers receive an explicit `solverRuntimeBinding`. Generic `resolvePath` handles experiment paths only. Run storage keeps private archives for retries and Jobs excludes them from report downloads. Workers compare complete provenance. Resume allows launcher updates when source and dependencies match.
 
 ## Retry, Ray, and Docker
 

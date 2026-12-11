@@ -4,6 +4,63 @@
 
 Benchmarks define tasks and scoring; solvers define model requests and agent execution. Start ordinary agent tasks with default SimpleAgent. MMLU and AgentX have dedicated defaults. Check configuration and start a new run after changes.
 
+## Choose a runtime source
+
+Omit `benchmark.solver.config.runtime` to use the Evaluator default. To compare published versions, select an exact release in your experiment.
+
+```yaml
+benchmark:
+  name: terminalbench
+  solver:
+    name: codex
+    config:
+      runtime:
+        version: "0.166.0"
+```
+
+You can also use `runtime: { path: ./my-codex }` or `runtime: { source: local }`. Paths are relative to the experiment YAML. Recognized source checkouts are rebuilt from their current files. Supported CLI solvers can also use built packages or native executables. Local discovery uses the installation on the host running Evaluator. Docker requires a binary for the task platform. When submitting from Windows or macOS to Linux Docker, provide a supported source checkout or a Linux artifact if the installed binary cannot be moved.
+
+| Solver / harness | Supported inputs |
+| --- | --- |
+| Codex, OpenCode, Qwen Code, ZCode | Recognized source checkouts built with Cargo, Bun, the Qwen build and bundle scripts, or pnpm, respectively. |
+| Claude Code, CodeBuddy, Kimi Code, MiniMax Code | Exact npm releases, recognized installation directories, or npm packages. Options that require a pinned Evaluator patch are checked during configuration and preparation. |
+| TRAE, ZCode | Releases with a verifiable release mapping, or supplied build artifacts with their resources. |
+| SimpleAgent and AgentBundle Pi | The selected runtime supplies the Pi SDK. AgentBundle also checks its adapter version against the Bundle. |
+| AgentBundle DSH, Hermes, DeepAgents, JiuwenSwarm | `config.path` selects the Bundle and `config.runtime.path` selects the harness. DSH accepts npm packages or recognized workspaces, Hermes supports compatible checkouts or release tags, DeepAgents supports Python projects and pure Python wheels, and a JiuwenSwarm checkout must provide `jiuwenswarm-process` plus the companion wheels needed by its Docker install. |
+| Dify, other built-in or remote solvers | Configure the corresponding service or register a custom Solver through a [Cordis patch](../development/external-plugins.en.md). |
+
+For JiuwenSwarm, use `runtime.path` or `runtime.source: local` to select a checkout with the headless entry point. The Local environment uses the checkout's Python environment prepared with `uv sync`. JiuwenSwarm has no verified headless release for `runtime.version`. The `inspect` command shows the Python distribution version, such as `0.2.5b1`. Bundle compatibility uses the corresponding release version, `0.2.5`.
+
+Run `arsi-evaluator inspect experiment.yaml` to see the source, detected layout, available version, and target platform in `solverRuntime`. Then run `arsi-evaluator warmup experiment.yaml` to prepare and verify the runtime in the task environment. In Docker-backed Ray or Ray Jobs experiments, Evaluator distributes the explicitly selected host runtime snapshot.
+
+### Build a compatible CLI
+
+Use exactly one of `version`, `path` and `source`. For a native CLI with a different project layout, set `runtime.entry` alongside `runtime.path`. Omit `build` when the entry already exists. This example assumes a project with a pinned pnpm package manager and a Codex-compatible CLI.
+
+```yaml
+benchmark:
+  name: terminalbench
+  solver:
+    name: codex
+    config:
+      runtime:
+        path: ../my-code-agent
+        build:
+          - executable: pnpm
+            args: ["install", "--frozen-lockfile"]
+          - executable: pnpm
+            args: ["build"]
+        entry:
+          executable: node
+          args: ["dist/cli.js"]
+```
+
+Each command takes an executable, literal arguments and an optional working directory relative to the snapshot. Use `entry.executable: node` with the script as its first argument, or give a relative executable path. Keep paths inside the project. The commands execute during preparation with the permissions of the target build environment. Use trusted projects only. Local builds run on the host. Docker builds need a compatible toolchain. The CLI must pass its Solver's protocol checks.
+
+Git checkouts use current tracked files and unignored additions, including changes under `src/session`. Include the lockfile, initialize submodules and remove credentials before staging. Keep results outside the source tree. Installed native CLIs selected with `source: local` use their actual installation on Local. When a dependency tree cannot be moved to Docker, provide an explicit checkout or a compatible build instead.
+
+Check `manifest.json` for `solverProvenance`. Compare `runtimeSourceContent` and `runtimeDependencyContent` separately. `runtimeContent` also covers installation and launch steps. Selected CLI builds can write `agent/solver-runtime.json` with the platform and entry checksum. Treat `limited` as single-run exploration. Arbitrary build steps and unverified local dependencies cannot be reused across Ray workers or resumed. Keep the private `.solver-runtime` directory for retries. It can contain source code.
+
 ## Configure tools and web access
 
 Set the following fields under `benchmark.solver.config`. Omitted fields and `default` preserve the harness defaults. Explicit restrictions take precedence over automatic permission approval.

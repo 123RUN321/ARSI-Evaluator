@@ -18,6 +18,7 @@ import { createPluginRuntime } from "./plugins/create-components.js";
 import { runEngine } from "./run-engine.js";
 import { saveReport } from "./report/index.js";
 import type { ProgressListener } from "../core/progress/progress.js";
+import { readRunSolverRuntime } from "../infrastructure/ray/solver-runtime-input.js";
 
 async function requireCredentialReferences(path: string): Promise<void> {
   const saved = expectRecord(JSON.parse(await readFile(path, "utf8")), "saved configuration");
@@ -71,11 +72,15 @@ export async function retryRun(options: { networkConfigPath?: string; run: strin
   try {
     if (fingerprintConfig(registry.pluginVersions) !== fingerprintConfig(manifest.pluginVersions)) throw new Error("Retry plugin/execution versions differ from locked run");
   } finally { await registry.dispose(); }
+  const solverRuntimeBinding = await readRunSolverRuntime(directory, signal);
+  if (manifest.solverRuntime && (manifest.solverRuntime.digest !== solverRuntimeBinding?.digest ||
+      manifest.solverRuntime.entry !== solverRuntimeBinding.entry)) throw new Error("SOURCE_CHANGED: missing or altered runtime archive");
   const submitted = await submitRetry(directory, { taskIds: options.taskIds,
     ...(options.requestId ? { requestId: options.requestId } : {}), ...(options.reason ? { reason: redactDiagnostic(options.reason, Object.values(config.auths).map(auth => auth.value)) } : {}) }, { signal });
   log(`Request ${submitted.request.requestId}: ${submitted.request.status}; ${directory}`);
   if (submitted.active || submitted.request.status !== "pending") return 0;
-  const components = await bootstrap(config, configDirectory, patchPath, undefined, undefined, { plugins, signal });
+  const components = await bootstrap(config, configDirectory, patchPath, undefined, undefined, { plugins, signal,
+    ...(solverRuntimeBinding === undefined ? {} : { solverRuntimeBinding }) });
   try {
     // The engine owns the exclusive RunStore lock; a second CLI cannot write results.
     await components.store.open(directory);

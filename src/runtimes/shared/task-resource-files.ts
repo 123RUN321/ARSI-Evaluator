@@ -8,7 +8,8 @@ function files(targets: string[]): RuntimeInstallation["files"] {
 }
 
 export function taskResourceFiles() {
-  return files(["runtimes/shared/assets/task-resources.mjs", "infrastructure/network/web-search.mjs", "infrastructure/network/web-fetch.mjs"]);
+  return files(["runtimes/shared/assets/task-resources.mjs", "runtimes/shared/assets/selected-cli.mjs",
+    "infrastructure/network/web-search.mjs", "infrastructure/network/web-fetch.mjs"]);
 }
 
 export function bundleSearchFiles() {

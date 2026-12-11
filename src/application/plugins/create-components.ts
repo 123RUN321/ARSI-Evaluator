@@ -10,11 +10,13 @@ import type { PluginRegistry } from "./open-registry.js";
 import type { PluginFactoryContext } from "../../core/contracts/plugin.js";
 import type { PluginActivation } from "../../core/contracts/plugin-extension.js";
 import { fingerprintImageConfig } from "../../core/policies/image-config.js";
-import type { ConfigTransportLookup } from "../../core/contracts/config-transport.js";
+import type { ConfigTransportLookup, SolverRuntimeBinding } from "../../core/contracts/config-transport.js";
+import { retainRunSolverRuntime } from "../../infrastructure/ray/solver-runtime-input.js";
 
 export type RunComponentOptions = {
   plugins?: PluginActivation[];
   signal?: AbortSignal;
+  solverRuntimeBinding?: SolverRuntimeBinding;
 };
 
 export function createPluginRuntime(config: LoadedConfig, experimentDir: string, pluginPatchPath?: string, onWarning?: (message: string) => void, configTransport?: ConfigTransportLookup, network = new NetworkRuntime(config.network)) {
@@ -96,6 +98,7 @@ export async function createRunComponents(
   const createScheduler = ctx.evaluator.prepare("scheduler", config.experiment.scheduler);
 
   const runtime = { ...createPluginRuntime(config, experimentDir, patch.patchPath ?? undefined, onWarning, (role, name) => ctx.evaluator.configTransport(role, name)),
+    ...(options.solverRuntimeBinding === undefined ? {} : { solverRuntimeBinding: options.solverRuntimeBinding }),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(imageConfigFingerprint ? { imageConfigFingerprint } : {}) };
   registry.ctx.effect(() => () => runtime.network.dispose(), "Network client lifecycle");
@@ -110,7 +113,14 @@ export async function createRunComponents(
   for (const createDecorator of createDecorators) store = await (await createDecorator(runtime))(store);
   const scheduler = await createScheduler(runtime);
 
+  const binding = options.solverRuntimeBinding;
   return {
+    ...(binding ? {
+      runtimeReference: { digest: binding.digest, entry: binding.entry },
+      async retainRuntime(directory: string, signal: AbortSignal) {
+        await retainRunSolverRuntime(directory, { ...binding, dispose: async () => undefined }, signal);
+      },
+    } : {}),
     benchmark,
     environment,
     solver,

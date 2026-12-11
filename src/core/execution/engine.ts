@@ -159,6 +159,8 @@ export async function executeEngine({
   const resume = previous ? planResume(previous, previousAttempts, fingerprintResumeConfig(config.persisted)) : null;
   const bound = config.experiment.solver.service ? solverBinding(config) : undefined;
   const solverProvenance = await resolveSolverProvenance(components.solver, signal, bound ? [bound.auth.value] : [], previous?.solverProvenance);
+  if (components.scheduler.executionLocation === "remote" && solverProvenance?.runtimeReproducibility === "limited")
+    throw new TypeError("Distributed execution requires locked dependencies or a portable artifact");
   if (previous) assertResumeSolverProvenance(previous.solverProvenance, solverProvenance);
   const elapsed = () =>
     previous ? Math.max(0, Date.now() - Date.parse(previous.startedAt)) : performance.now() - started;
@@ -218,6 +220,7 @@ export async function executeEngine({
     configSummary,
     identity: await loadIdentity(),
     ...(solverProvenance === undefined ? {} : { solverProvenance }),
+    ...(components.runtimeReference ? { solverRuntime: components.runtimeReference } : {}),
     ...(components.pluginRuntime ? { pluginRuntime: structuredClone(components.pluginRuntime) } : {}),
     startedAt: new Date().toISOString(),
     finishedAt: null,
@@ -226,6 +229,8 @@ export async function executeEngine({
   };
   progress("store", `Initializing run ${manifest.runId}; output=${config.experiment.output.directory}`);
   if (!previous) await components.store.create(config.experiment.output.directory, manifest, config.persisted);
+  if (components.store.controlDirectory && components.retainRuntime)
+    await components.retainRuntime(components.store.controlDirectory, signal);
   if (retryRequestId && components.store.controlDirectory) {
     await retryControl.claim(components.store.controlDirectory, retryRequestId, async () => {
       const bindings: Record<string, string> = {};

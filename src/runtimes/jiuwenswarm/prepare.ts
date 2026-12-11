@@ -13,12 +13,11 @@ import type { AttemptContext, PreparedSolver } from "../../core/contracts/solver
 import { canonicalJson } from "../../core/results/run-manifest.js";
 import { AgentBundleError, cliJson, cliOutput, parseInstalledBundle, parseVerifiedBundle, type VerifiedBundle } from "../agentbundle/cli.js";
 
-import { JIUWENSWARM_DOCKER_BUNDLE_TARGET, JIUWENSWARM_DOCKER_HOME_TARGET, JIUWENSWARM_PROCESS_CLI_MARKER, JIUWENSWARM_PROCESS_CLI_NAME, JIUWENSWARM_TIMEOUT_SECONDS, JIUWENSWARM_VERSION, jiuwenswarmProcessCliProbe, resolveJiuwenswarmCommand } from "./runtime.js";
+import { JIUWENSWARM_DOCKER_BUNDLE_TARGET, JIUWENSWARM_DOCKER_HOME_TARGET, JIUWENSWARM_LOCAL_SOURCE_TARGET, JIUWENSWARM_PROCESS_CLI_MARKER, JIUWENSWARM_PROCESS_CLI_NAME, JIUWENSWARM_TIMEOUT_SECONDS, JIUWENSWARM_VERSION, jiuwenswarmProcessCliProbe, resolveJiuwenswarmCommand, resolveJiuwenswarmPython } from "./runtime.js";
 import { consumeJiuwenswarm } from "./protocol.js";
 import { acquireRuntimeLock } from "../../infrastructure/runtime-installation/lock.js";
 import { runtimeProcessEnvironment } from "../../infrastructure/process/local.js";
 import { loadAttachments, requireInputModalities } from "../multimodal/input.js";
-import { resolveJiuwenswarmPython } from "./runtime.js";
 
 import { type BundlePreparation, sameCandidate, customHomeDirectory, claimPersistentState, preparedAttempt } from "../agentbundle/preparation-state.js";
 /**
@@ -190,7 +189,7 @@ function imageInputEnabled(preparation: BundlePreparation): boolean {
 }
 
 export async function prepareJiuwenswarm(
-  preparation: BundlePreparation,
+  preparation: BundlePreparation & { jiuwenswarmPython?: string },
   session: EnvironmentSession,
   context: AttemptContext,
   candidate: VerifiedBundle,
@@ -271,12 +270,16 @@ export async function prepareJiuwenswarm(
       JSON.stringify({ ...installed, runtimeIdentity: runtime.identity, preparationIdentity: identity }),
       { mode: 0o600 },
     );
-    const jiuwenswarm = await resolveJiuwenswarmCommand(process.env);
-    if (jiuwenswarm === undefined) {
-      throw new AgentBundleError(
-        "ENV_RUNTIME_INSTALL_FAILED",
-        "cannot resolve jiuwenswarm-process; set JIUWENSWARM_BIN or JIUWENSWARM_CHECKOUT to the pinned runtime",
-      );
+    let python = preparation.jiuwenswarmPython;
+    if (python === undefined) {
+      const jiuwenswarm = await resolveJiuwenswarmCommand(process.env);
+      if (jiuwenswarm === undefined) {
+        throw new AgentBundleError(
+          "ENV_RUNTIME_INSTALL_FAILED",
+          "cannot resolve jiuwenswarm-process; set JIUWENSWARM_BIN or JIUWENSWARM_CHECKOUT to the pinned runtime",
+        );
+      }
+      python = await resolveJiuwenswarmPython(jiuwenswarm.command);
     }
     const endpoint = preparation.model.endpoint;
     if (endpoint === null)
@@ -297,7 +300,7 @@ export async function prepareJiuwenswarm(
         const media = await loadAttachments(input, session, { ...context, signal });
         return start(
           {
-            executable: await resolveJiuwenswarmPython(jiuwenswarm.command),
+            executable: python,
             args: [
               join(runtime.root, "jiuwenswarm", "multimodal-runner.py"),
               input.prompt,
@@ -316,6 +319,7 @@ export async function prepareJiuwenswarm(
               // console default (cp936) cannot encode model output such as
               // U+2212 and aborts the run before any envelope is written.
               PYTHONIOENCODING: "utf-8",
+              ...(preparation.jiuwenswarmPython === undefined ? {} : { PYTHONPATH: join(runtime.root, JIUWENSWARM_LOCAL_SOURCE_TARGET) }),
               JIUWENSWARM_DATA_DIR: state,
               ...(hasPolicy ? { EVALUATOR_JIUWENSWARM_TOOL_POLICY: JSON.stringify(policy) } : {}),
               API_BASE: endpoint,

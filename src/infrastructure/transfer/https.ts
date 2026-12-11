@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createReadStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { DirectoryReceiver } from "./receiver.js";
 import { TransferError } from "./protocol.js";
 
@@ -13,6 +15,7 @@ export type ReceiverServerOptions = {
   host?: string;
   port?: number;
   control?: (route: "runtime" | "control" | "progress", body: unknown) => Promise<unknown>;
+  solverRuntime?: { digest: string; file: string };
 };
 function tokenDigest(value: string): Buffer {
   return createHash("sha256").update(value).digest();
@@ -55,6 +58,12 @@ export async function startTransferReceiver(
           throw new TransferError("TRANSFER_AUTH_FAILED", "Transfer authentication failed", 401);
         }
         const url = new URL(request.url ?? "/", "https://receiver.invalid");
+        if (request.method === "GET" && options.solverRuntime &&
+          url.pathname === `/v1/solver-runtime/${options.solverRuntime.digest}`) {
+          response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
+          await pipeline(createReadStream(options.solverRuntime.file), response);
+          return;
+        }
         if (request.method === "POST" && options.control && ["/v1/runtime", "/v1/control", "/v1/progress"].includes(url.pathname))
           return send(
             response,

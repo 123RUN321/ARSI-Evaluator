@@ -1,3 +1,4 @@
+import type { NativeRuntimeProvider } from "../../runtimes/shared/native-solver-source.js";
 import { parseAgentOptions, type AgentLimits } from "./agent-limits.js";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -35,7 +36,8 @@ export class ZCodeSolver implements Solver {
   readonly inputModalities = ["text", "image", "pdf"] as const;
   private readonly endpoint: string;
 
-  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy = {}) {
+  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy = {},
+    private readonly provider?: NativeRuntimeProvider) {
     const { model } = binding;
     if (model.api === null || !["openai-completions", "openai-responses", "anthropic-messages"].includes(model.api)) {
       throw new TypeError("zcode requires api: openai-completions, openai-responses or anthropic-messages");
@@ -50,9 +52,11 @@ export class ZCodeSolver implements Solver {
     return [{ name: "node", version: "24.x", platform: "any" }, { name: "shell", version: "any", platform: "any" }];
   }
 
-  runtimeInstallation = zcodeRuntimeInstallation;
+  runtimeInstallation = (signal: AbortSignal) =>
+    this.provider?.runtimeInstallation(signal) ?? zcodeRuntimeInstallation(signal);
 
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
+    if (this.provider) return { ...toolPolicyProvenance(this.policy, "zcode-native"), ...await this.provider.provenance(signal) };
     const { cliVersion, commit } = await readZCodeSourceLock(signal);
     return { ...toolPolicyProvenance(this.policy, "zcode-native"), zcodeVersion: cliVersion, zcodeCommit: commit };
   }

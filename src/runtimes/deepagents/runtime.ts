@@ -26,6 +26,13 @@ export async function deepagentsPythonProvenance(environment: string | undefined
 export const DEEPAGENTS_VERSION = "0.7.15";
 export const deepagentsRunner = fileURLToPath(new URL("./assets/runner.py", import.meta.url));
 export const deepagentsConstraints = fileURLToPath(new URL("./assets/constraints.txt", import.meta.url));
+export type DeepagentsSelection = {
+  version: string;
+  constraints: string;
+  files: RuntimeInstallation["files"];
+  target?: string;
+  locked?: boolean;
+};
 
 /** In-image asset layout for the docker solver image (see design/20260929-01). */
 export const DEEPAGENTS_DOCKER_BUNDLE_TARGET = "bundle";
@@ -95,23 +102,26 @@ export async function resolveDeepagentsPythonRuntime(signal: AbortSignal): Promi
   );
 }
 
-export async function deepagentsRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
+export async function deepagentsRuntimeInstallation(signal: AbortSignal, selection?: DeepagentsSelection): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
+  const expected = selection?.version ?? DEEPAGENTS_VERSION;
+  const constraintFile = selection?.constraints ?? deepagentsConstraints;
   const [runner, constraints, python, agentBundleFiles] = await Promise.all([
     readFile(deepagentsRunner, { signal }),
-    readFile(deepagentsConstraints, { encoding: "utf8", signal }),
+    readFile(constraintFile, { encoding: "utf8", signal }),
     resolveDeepagentsPythonRuntime(signal),
     agentBundleRuntimeFiles(),
   ]);
   const pin = constraints.trim();
-  if (pin !== `deepagents==${DEEPAGENTS_VERSION}`) {
-    throw new DeepagentsRuntimeError("ENV_RUNTIME_INSTALL_FAILED", `constraints.txt must pin deepagents==${DEEPAGENTS_VERSION}`);
+  if (pin !== `deepagents==${expected}`) {
+    throw new DeepagentsRuntimeError("ENV_RUNTIME_INSTALL_FAILED", `constraints.txt must pin deepagents==${expected}`);
   }
   const files = [
     ...agentBundleFiles,
     ...bundleSearchFiles(),
     { source: deepagentsRunner, target: "deepagents/runner.py" },
-    { source: deepagentsConstraints, target: "deepagents/constraints.txt" },
+    { source: constraintFile, target: "deepagents/constraints.txt" },
+    ...(selection?.files ?? []),
   ];
   const pythonProbe =
     python.source === "uv"
@@ -136,7 +146,7 @@ export async function deepagentsRuntimeInstallation(signal: AbortSignal): Promis
     await hashRuntimeSource(hash, file.source, signal);
   }
   hash.update(canonicalJson({ commands, probes }));
-  return { id: `deepagents:${hash.digest("hex")}`, cacheName: `deepagents-${DEEPAGENTS_VERSION}`, files, commands, probes };
+  return { id: `deepagents:${hash.digest("hex")}`, cacheName: selection ? "deepagents" : `deepagents-${expected}`, files, commands, probes };
 }
 
 /**
@@ -212,17 +222,20 @@ async function resolveHostUvBinary(signal: AbortSignal): Promise<{ path: string;
 export async function deepagentsDockerRuntimeInstallation(
   bundleDir: string,
   signal: AbortSignal,
+  selection?: DeepagentsSelection,
 ): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
+  const expected = selection?.version ?? DEEPAGENTS_VERSION;
+  const constraintFile = selection?.constraints ?? deepagentsConstraints;
   const [runner, constraints, uv, agentBundleFiles] = await Promise.all([
     readFile(deepagentsRunner, { signal }),
-    readFile(deepagentsConstraints, { encoding: "utf8", signal }),
+    readFile(constraintFile, { encoding: "utf8", signal }),
     resolveHostUvBinary(signal),
     agentBundleRuntimeFiles(),
   ]);
   const pin = constraints.trim();
-  if (pin !== `deepagents==${DEEPAGENTS_VERSION}`) {
-    throw new DeepagentsRuntimeError("ENV_RUNTIME_INSTALL_FAILED", `constraints.txt must pin deepagents==${DEEPAGENTS_VERSION}`);
+  if (pin !== `deepagents==${expected}`) {
+    throw new DeepagentsRuntimeError("ENV_RUNTIME_INSTALL_FAILED", `constraints.txt must pin deepagents==${expected}`);
   }
   const home = `{root}/${DEEPAGENTS_DOCKER_HOME_TARGET}`;
   const bundle = `{root}/${DEEPAGENTS_DOCKER_BUNDLE_TARGET}`;
@@ -239,15 +252,21 @@ export async function deepagentsDockerRuntimeInstallation(
     ...agentBundleFiles,
     ...bundleSearchFiles(),
     { source: deepagentsRunner, target: "deepagents/runner.py" },
-    { source: deepagentsConstraints, target: "deepagents/constraints.txt" },
+    { source: constraintFile, target: "deepagents/constraints.txt" },
+    ...(selection?.files ?? []),
     { source: uv.path, target: DEEPAGENTS_DOCKER_UV_TARGET },
     { source: bundleDir, target: DEEPAGENTS_DOCKER_BUNDLE_TARGET },
   ];
   const commands: RuntimeInstallation["commands"] = [
     { executable: uvBin, args: ["venv", "--python", "3.12", home], cwd: ".", env: uvEnv },
+    ...(selection?.locked ? [{
+      executable: uvBin, args: ["pip", "install", "--python", home + "/bin/python", "--require-hashes",
+        "--no-deps", "--only-binary", ":all:", "-r", "{root}/deepagents/requirements.txt"], env: uvEnv,
+    }] : []),
     {
       executable: uvBin,
-      args: ["pip", "install", "--python", `${home}/bin/python`, "-e", bundle],
+      args: ["pip", "install", "--python", home + "/bin/python", ...(selection?.locked ? ["--no-deps"] : []), "-e", bundle,
+        ...(selection?.target === undefined ? [] : [`{root}/${selection.target}`])],
       cwd: ".",
       env: { ...uvEnv, UV_CONSTRAINT: "{root}/deepagents/constraints.txt" },
     },
@@ -263,7 +282,7 @@ export async function deepagentsDockerRuntimeInstallation(
       executable: `${home}/bin/python`,
       args: [
         "-c",
-        `from importlib.metadata import version; raise SystemExit(0 if version("deepagents") == ${JSON.stringify(DEEPAGENTS_VERSION)} else 1)`,
+        `from importlib.metadata import version; raise SystemExit(0 if version("deepagents") == ${JSON.stringify(expected)} else 1)`,
       ],
     },
   ];
@@ -276,5 +295,6 @@ export async function deepagentsDockerRuntimeInstallation(
     hash.update(file.target);
     await hashRuntimeSource(hash, file.source, signal);
   }
-  return { id: `deepagents-docker:${hash.digest("hex")}`, cacheName: `deepagents-${DEEPAGENTS_VERSION}`, files, commands, probes };
+  return { id: `deepagents-docker:${hash.digest("hex")}`, cacheName: selection ? "deepagents" : `deepagents-${expected}`, files, commands, probes,
+    ...(selection ? { dockerPlatform: "linux/amd64" } : {}) };
 }

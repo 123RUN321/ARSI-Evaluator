@@ -276,12 +276,12 @@ async function runCliCommand(
     secrets.push(command.overrides.apiKey ?? "", process.env[command.overrides.apiKeyEnv ?? ""] ?? "");
     try {
       const { inspectExperiment } = await import("../application/inspection.js");
-      const result = await inspectExperiment({ ...command, onLoaded: config => secrets.push(...loadedConfigSecrets(config)) });
+      const result = await inspectExperiment({ ...command, signal, onLoaded: config => secrets.push(...loadedConfigSecrets(config)) });
       io.out(JSON.stringify(result.document, null, 2));
       if (result.runtimeCredentials)
         io.error("Runtime credentials were replaced with an EVALUATOR_API_KEY environment reference. Provide credentials through that variable or the CLI when running the exported configuration.");
-      return 0;
-    } catch (error) { failure(error); return 2; }
+      return result.exitCode;
+    } catch (error) { failure(error); return signal.aborted ? 130 : 2; }
   }
   if (command.kind === "dry-run") {
     secrets.push(command.overrides.apiKey ?? "", process.env[command.overrides.apiKeyEnv ?? ""] ?? "", process.env.MODEL_API_KEY ?? "", process.env.JUDGE_MODEL_API_KEY ?? "");

@@ -6,17 +6,24 @@ export const TRAE_VERSION = "0.214.1";
 
 export async function traeRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
+  const launcherFiles = [
+    ...taskResourceFiles(),
+    { source: fileURLToPath(new URL("../shared/assets/codex-skill-config.mjs", import.meta.url)), target: "codex-skill-config.mjs" },
+    ...["launch.mjs"].map(target => ({
+      source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
+    })),
+    { source: fileURLToPath(new URL("../shared/assets/stage-attachments.mjs", import.meta.url)), target: "stage-attachments.mjs" },
+    { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
+  ];
   return {
     id: `trae:${TRAE_VERSION}`,
     cacheName: `trae-${TRAE_VERSION}`,
+    launcherFiles,
     files: [
-      ...taskResourceFiles(),
-      { source: fileURLToPath(new URL("../shared/assets/codex-skill-config.mjs", import.meta.url)), target: "codex-skill-config.mjs" },
-      ...["release-lock.json", "install.mjs", "launch.mjs"].map(target => ({
+      ...launcherFiles,
+      ...["release-lock.json", "install.mjs"].map(target => ({
         source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
       })),
-      { source: fileURLToPath(new URL("../shared/assets/stage-attachments.mjs", import.meta.url)), target: "stage-attachments.mjs" },
-      { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
     ],
     commands: [{ executable: "node", args: ["install.mjs"], env: { NODE_USE_ENV_PROXY: "1" } }],
     probes: [{

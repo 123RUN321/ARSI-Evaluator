@@ -61,17 +61,30 @@ export function assertSolverProvenance(
   }
 }
 
-function resumeIdentity(value: SolverProvenance | undefined): SolverProvenance | undefined {
+function resumeIdentity(value: SolverProvenance | undefined, compareSource: boolean): SolverProvenance | undefined {
   if (value === undefined) return undefined;
   // Installation recipes and the AgentX bridge include Evaluator-owned code.
   // Keep them for runtime caches and worker checks, but allow updates between sessions.
-  const { installation: _installation, bridgeDigest: _bridgeDigest, ...identity } = value;
-  return identity;
+  const { installation: _installation, bridgeDigest: _bridgeDigest,
+    runtimeContent, runtimeSourceContent, runtimeRecipeContent: _recipe, ...identity } = value;
+  if (compareSource && runtimeSourceContent !== undefined) return { ...identity, runtimeSourceContent };
+  return runtimeContent === undefined ? identity : { ...identity, runtimeContent };
 }
 
 export function assertResumeSolverProvenance(
   expected: SolverProvenance | undefined,
   actual: SolverProvenance | undefined,
 ): void {
-  assertSolverProvenance(resumeIdentity(expected), resumeIdentity(actual));
+  if (expected?.runtimeReproducibility === "limited")
+    throw Object.assign(new Error("SOURCE_CHANGED: cannot verify all dependencies of this runtime for resume"), { code: "SOURCE_CHANGED" });
+  // A legacy manifest only has the recipe digest. Require that digest to match
+  // when there is no selected-source digest on record.
+  const compareSource = expected?.runtimeSourceContent !== undefined && actual?.runtimeSourceContent !== undefined;
+  const current = resumeIdentity(actual, compareSource);
+  if (expected && current && expected.runtimeReproducibility === undefined && current.runtimeReproducibility !== undefined) {
+    for (const added of ["runtimeReproducibility", "runtimeDependencyContent", "runtimeSelection", "runtimeKind", "harness"]) {
+      if (!(added in expected)) delete current[added];
+    }
+  }
+  assertSolverProvenance(resumeIdentity(expected, compareSource), current);
 }

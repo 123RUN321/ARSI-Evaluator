@@ -1,3 +1,4 @@
+import type { NativeRuntimeProvider } from "../../runtimes/shared/native-solver-source.js";
 import { parseAgentOptions, type AgentLimits } from "./agent-limits.js";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -38,7 +39,8 @@ export class NativeCodeSolver implements Solver {
   }
   private readonly endpoint: string;
 
-  constructor(private readonly name: NativeCodeName, private readonly binding: ServiceBinding, private readonly config: NativeCodeConfig = {}) {
+  constructor(private readonly name: NativeCodeName, private readonly binding: ServiceBinding, private readonly config: NativeCodeConfig = {},
+    private readonly provider?: NativeRuntimeProvider) {
     const { model } = binding;
     if (!["openai-completions", "openai-responses", "anthropic-messages"].includes(model.api ?? "")) {
       throw new TypeError(`${name} requires api: openai-completions, openai-responses or anthropic-messages`);
@@ -54,13 +56,15 @@ export class NativeCodeSolver implements Solver {
     return [{ name: "node", version: "24.x", platform: "any" }, { name: "shell", version: "any", platform: "any" }];
   }
 
-  runtimeInstallation = (signal: AbortSignal) => nativeCodeInstallation(this.name, signal);
+  runtimeInstallation = (signal: AbortSignal) =>
+    this.provider?.runtimeInstallation(signal) ?? nativeCodeInstallation(this.name, signal);
 
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
     signal.throwIfAborted();
     const { maxTurns, ...policy } = this.config;
-    const patch = this.name === "kimicode" || this.name === "minimaxcode" ? await lockedCliPatch(this.name) : undefined;
-    return { ...toolPolicyProvenance(policy, `${this.name}-native-model-relay`), harnessVersion: nativeCodeVersions[this.name],
+    const patch = !this.provider && (this.name === "kimicode" || this.name === "minimaxcode") ? await lockedCliPatch(this.name) : undefined;
+    return { ...toolPolicyProvenance(policy, `${this.name}-native-model-relay`),
+      ...(this.provider ? await this.provider.provenance(signal) : { harnessVersion: nativeCodeVersions[this.name] }),
       ...(patch ? { capabilityPatchSha256: patch.digest } : {}),
       harnessEntry: this.name === "minimaxcode" ? "exec" : "acp",
       ...(maxTurns === undefined ? {} : { maxTurns: String(maxTurns) }) };

@@ -19,6 +19,7 @@ import { rebuildReport } from "../report/index.js";
 import type { ProgressListener } from "../../core/progress/progress.js";
 import type { WarmupSummary } from "../warmup.js";
 import { parseWarmupSummary } from "./warmup-result.js";
+import { parseRuntimeReference, projectSolverRuntime, solverRuntimeReference, stageSolverRuntime } from "../../infrastructure/ray/solver-runtime-input.js";
 
 export type JobsSubmitOptions = { plugins?: PluginActivation[]; signal: AbortSignal; resume?: string | null; log(text: string): void; onProgress?: ProgressListener };
 
@@ -214,7 +215,7 @@ export class RayJobsDeployment {
     }
     if (live.length)
       throw new Error(`A cluster evaluation job is already running (job ${live[0]!.jobId}); wait for it to finish or use --resume to follow or resume it`);
-    const portable = this.portableConfig(config);
+    const { portable, solverRuntime } = await this.stageJobRuntime(config, client, options.signal, resumeDirectory);
     const seed = resumeDirectory === undefined ? null : await buildResumeSeed(resumeDirectory);
     const id = randomUUID();
     const requestedRunId = seed?.runId ?? randomUUID();
@@ -253,7 +254,7 @@ export class RayJobsDeployment {
     await client.call(
       `/jobs/${id}/submit`,
       {
-        config: portable,
+        config: portable, ...(solverRuntime && { solverRuntime }),
         requestedRunId,
         pluginVersions,
         plugins,
@@ -292,11 +293,46 @@ export class RayJobsDeployment {
     return portable;
   }
 
+  private async stageJobRuntime(config: JsonValue, client: JobsClient, signal: AbortSignal, resumeDirectory?: string) {
+    const experiment = expectRecord(structuredClone(config), "experiment");
+    const configured = expectRecord(experiment.solver, "solver");
+    const solver = parseSelection({ name: configured.name, config: configured.config }, "solver");
+    const environment = parseSelection(experiment.environment, "environment");
+    let previous;
+    if (resumeDirectory) {
+      const saved = expectRecord(JSON.parse(await readFile(join(resumeDirectory, "config.yaml"), "utf8")), "saved experiment");
+      const original = expectRecord(saved.solver, "saved solver");
+      const manifest = expectRecord(JSON.parse(await readFile(join(resumeDirectory, "manifest.json"), "utf8")), "manifest");
+      previous = parseRuntimeReference(manifest.solverRuntime) ??
+        solverRuntimeReference(parseSelection({ name: original.name, config: original.config }, "solver"));
+      const request = solver.config.runtime;
+      if (previous && request && typeof request === "object" && "version" in request) {
+        const prior = expectRecord(expectRecord(original.config, "solver.config").runtime, "runtime");
+        if (prior.version !== request.version || original.name !== solver.name)
+          throw new ResumeError("SOURCE_CHANGED", "Selected solver version differs from the original run");
+        // Gateway admission verifies that the previous archive is still available.
+        return { portable: this.portableConfig(experiment as JsonValue), solverRuntime: previous };
+      }
+    }
+    const payload = await stageSolverRuntime(solver, environment.name, this.runtime.configDirectory, this.configTransport, signal, this.runtime.network);
+    try {
+      if (resumeDirectory && (previous?.digest !== payload?.digest || previous?.entry !== payload?.entry))
+        throw new ResumeError("SOURCE_CHANGED", "Ray Job solver source differs from the original run");
+      if (payload) {
+        const original = expectRecord(experiment.solver, "solver");
+        experiment.solver = { ...original, ...projectSolverRuntime(solver, payload) };
+        await client.uploadSolverRuntime(payload, signal);
+      }
+      return { portable: this.portableConfig(experiment as JsonValue),
+        solverRuntime: payload && { digest: payload.digest, entry: payload.entry } };
+    } finally { await payload?.dispose(); }
+  }
+
   async warmupExperiment(config: JsonValue, pluginVersions: Record<string, string>,
     options: Omit<JobsSubmitOptions, "resume">): Promise<WarmupSummary> {
     await this.ensureCluster(config, options);
     const client = await JobsClient.create(this.config, this.runtime.resolvePath);
-    const portable = this.portableConfig(config);
+    const { portable, solverRuntime } = await this.stageJobRuntime(config, client, options.signal);
     const services = expectRecord(portable.services, "services");
     for (const service of Object.values(services)) {
       const model = expectRecord(service, "service");
@@ -305,7 +341,7 @@ export class RayJobsDeployment {
     const id = randomUUID();
     options.log(`Cluster image warmup job ${id}: submitting preparation only`);
     try {
-      await client.call(`/jobs/${id}/submit`, { operation: "warmup", config: portable,
+      await client.call(`/jobs/${id}/submit`, { operation: "warmup", config: portable, ...(solverRuntime && { solverRuntime }),
         pluginVersions, serviceAuth: {} }, options.signal);
       const code = await client.attach(id, options.log, options.signal, options.onProgress);
       options.signal.throwIfAborted();

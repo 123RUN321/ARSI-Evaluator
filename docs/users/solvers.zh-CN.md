@@ -4,6 +4,63 @@
 
 Benchmark 决定任务和评分，Solver 决定模型请求或 Agent 怎样执行。普通 Agent 任务可先用默认 SimpleAgent 跑通；MMLU 和 AgentX 使用各自的默认 Solver。修改后先做配置检查，并开始新的 run。
 
+## 选择运行时来源
+
+省略 `benchmark.solver.config.runtime` 即使用 Evaluator 默认安装方式。为对比已发布的 CLI 版本，可以在实验中选择精确版本。
+
+```yaml
+benchmark:
+  name: terminalbench
+  solver:
+    name: codex
+    config:
+      runtime:
+        version: "0.166.0"
+```
+
+也可以将 `runtime` 替换为 `{ path: ./my-codex }` 或 `{ source: local }`。路径相对实验 YAML。已知布局的源码会重新构建。显式目录可以指向已构建的包，原生 CLI 也可提供兼容的二进制文件。`source: local` 在 Evaluator 进程所在机器上查找已安装的 Harness，再将实际文件用于求解。Docker 的二进制必须与任务平台兼容。从 Windows 或 macOS 提交 Linux Docker 评测时，可提供能够在 Docker 中构建的源码或 Linux 产物。
+
+| Solver / Harness | 来源说明 |
+| --- | --- |
+| Codex、OpenCode、Qwen Code、ZCode | 支持各自识别的源码布局。Codex 用 Cargo，OpenCode 用 Bun，Qwen Code 用仓库的构建和 bundle 脚本，ZCode 用 pnpm 构建 CLI。 |
+| Claude Code、CodeBuddy、Kimi Code、MiniMax Code | 可以指定 npm 精确版本、可识别的安装目录或 npm 包。依赖默认版本补丁的工具开关受校验约束。 |
+| TRAE、ZCode | 正式版本必须有 Evaluator 能验证的发布记录。也可以提供带配套资源的产物。 |
+| SimpleAgent、AgentBundle Pi | `runtime` 选择 Pi SDK。AgentBundle 继续按 Bundle 声明校验适配器版本。 |
+| AgentBundle DSH、Hermes、DeepAgents、JiuwenSwarm | `config.path` 指向 Bundle，`config.runtime.path` 指向 Harness。DSH 支持 npm 包和工作区，Hermes 支持 release tag 和兼容 checkout，DeepAgents 支持 Python 项目和纯 Python wheel，JiuwenSwarm checkout 须提供 `jiuwenswarm-process` 及 Docker 安装所需配套 wheel。 |
+| Dify、其他内置和远程 Solver | 使用对应服务或插件配置。自定义 Solver 通过 [Cordis patch](../development/external-plugins.md) 注册。 |
+
+JiuwenSwarm 请用 `runtime.path` 或 `runtime.source: local` 选择带 headless 入口的 checkout。Local 环境使用该 checkout 通过 `uv sync` 准备的 Python 环境。当前没有可验证的 headless 发布物，因此 `runtime.version` 不适用于 JiuwenSwarm。`inspect` 显示 Python 发行版版本，例如 `0.2.5b1`，Bundle 按对应的兼容版本 `0.2.5` 校验。
+
+运行 `arsi-evaluator inspect experiment.yaml`，查看 `solverRuntime` 的来源、布局、可读版本和目标平台。识别成功后运行 `arsi-evaluator warmup experiment.yaml`，在任务环境中准备并验证实际 CLI。在使用 Docker 的 Ray 或 Ray Jobs 实验中，Evaluator 会分发显式选择的宿主来源快照。
+
+### 构建兼容的自定义 CLI
+
+`version`、`path`、`source` 三选一。原生 CLI 的项目结构与官方仓库不同时，可以在 `runtime` 下与 `path` 同级声明 `entry`，已经构建好的项目可以省略 `build`。下面的项目在 `packageManager` 中固定了 pnpm 版本，入口兼容 Codex 协议。
+
+```yaml
+benchmark:
+  name: terminalbench
+  solver:
+    name: codex
+    config:
+      runtime:
+        path: ../my-code-agent
+        build:
+          - executable: pnpm
+            args: ["install", "--frozen-lockfile"]
+          - executable: pnpm
+            args: ["build"]
+        entry:
+          executable: node
+          args: ["dist/cli.js"]
+```
+
+每条构建命令指定程序、参数列表和可选的相对工作目录 `cwd`。JavaScript 入口使用 `node`，第一个参数是脚本相对路径。原生程序直接填写可执行文件的相对路径。目录和入口应位于快照内。构建使用目标环境中的执行权限，Local 在本机执行，Docker 需要可用的构建工具链。只对可信项目使用此功能。入口仍须通过所选 Solver 的协议检查。
+
+Git 工作区按磁盘内容收集已跟踪文件和未被忽略的新增文件，包括 `src/session` 下的修改。请包含依赖锁、初始化子模块、移除认证文件，并把实验输出放在源码树外。原生 CLI 在 Local 下使用 `source: local` 直接调用本机安装。无法迁移依赖时，Docker 需要显式指定源码或目标平台的产物。
+
+在 `manifest.json` 的 `solverProvenance` 中分别比较源码摘要 `runtimeSourceContent` 和依赖摘要 `runtimeDependencyContent`。`runtimeContent` 还覆盖安装和启动步骤。通过选择器安装的 CLI 可在 `agent/solver-runtime.json` 中记录平台与入口摘要。`limited` 表示仅适合单次探索，未验证的本机依赖和任意构建步骤限制 Ray 分发与续跑。补测需保留含有源码的私有目录 `.solver-runtime`。
+
 ## 控制工具和网页访问
 
 在 `benchmark.solver.config` 中设置以下字段。省略字段或使用 `default` 保留原生行为。显式禁用优先于自动审批。

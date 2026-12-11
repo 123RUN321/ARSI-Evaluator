@@ -1,4 +1,5 @@
 import { checkAgentLimits, modelWithLimits, parseAgentOptions, type AgentLimits } from "./agent-limits.js";
+import { localDshIdentity } from "../../runtimes/dsh/local-runtime.js";
 import { rm } from "node:fs/promises";
 import { sameCandidate } from "../../runtimes/agentbundle/preparation-state.js";
 import { preparePi } from "../../runtimes/pi/prepare.js";
@@ -29,19 +30,24 @@ import { HERMES_VERSION, hermesRuntimeInstallation } from "../../runtimes/hermes
 import { JIUWENSWARM_VERSION, jiuwenswarmBundleRuntimeInstallation } from "../../runtimes/jiuwenswarm/runtime.js";
 import { PI_VERSION, describePiBundleRuntime, disposePiBundleRuntime, type PiBundleRuntime } from "../../runtimes/pi/agentbundle-runtime.js";
 import { verifyPiBundleIntegrity } from "../../runtimes/pi/integrity.js";
+import { parseRuntimeSource, type RuntimeSource } from "../../runtimes/shared/runtime-source.js";
+import { BundleHarnessSelection } from "../../runtimes/agentbundle/harness-source.js";
+import { PiSdkSelection } from "../../runtimes/pi/sdk-source.js";
 
 type DshOptions = { dshhome?: string; dshprofile?: string; environmentName?: string };
 type HermesOptions = { hermeshome?: string };
 type JiuwenswarmOptions = { jiuwenswarmhome?: string; jiuwenswarmTimeoutSeconds?: number };
 type PiOptions = { pi?: { settings?: Record<string, JsonValue> } & WebToolNames };
-type HarnessOptions = DshOptions & HermesOptions & JiuwenswarmOptions & PiOptions & SolverToolPolicy & { limits?: AgentLimits; dify?: DifyOptions };
+type HarnessOptions = DshOptions & HermesOptions & JiuwenswarmOptions & PiOptions & SolverToolPolicy & {
+  limits?: AgentLimits; dify?: DifyOptions; runtime?: RuntimeSource; frozen?: string; configDirectory?: string;
+};
 
 export function parseAgentBundleConfig(
   value: unknown,
 ): { path: string } & AgentLimits & HarnessOptions {
   const config = expectRecord(value, "agentbundle");
   const policy = parseAgentOptions(config, "agentbundle", ["path", "dshhome", "dshprofile",
-    "hermeshome", "jiuwenswarmhome", "jiuwenswarmTimeoutSeconds", "pi", "dify"]);
+    "hermeshome", "jiuwenswarmhome", "jiuwenswarmTimeoutSeconds", "pi", "dify", "runtime"]);
   const result: { path: string } & AgentLimits & HarnessOptions = {
     path: expectNonEmptyString(config.path, "agentbundle.path"), ...policy,
   };
@@ -67,6 +73,8 @@ export function parseAgentBundleConfig(
     }
   }
   if (config.dify !== undefined) result.dify = parseDifyOptions(config.dify);
+  const runtime = parseRuntimeSource(config.runtime);
+  if (runtime !== undefined) result.runtime = runtime;
   return result;
 }
 
@@ -98,6 +106,9 @@ export class AgentBundleSolver implements Solver {
   private piArtifactDigest: string | undefined;
   private piConfigurationDigest: string | undefined;
   private dshRuntime: DshBundleRuntime | undefined;
+  private selectedHarness?: BundleHarnessSelection;
+  private selectedPi?: PiSdkSelection;
+  private selected?: Awaited<ReturnType<BundleHarnessSelection["get"]>> | Awaited<ReturnType<PiSdkSelection["get"]>>;
 
   constructor(
     private readonly path: string,
@@ -113,12 +124,27 @@ export class AgentBundleSolver implements Solver {
       await disposePiBundleRuntime(this.piRuntime);
     } finally {
       const directory = this.dshRuntime?.directory;
-      if (directory !== undefined) await rm(directory, { recursive: true, force: true });
+      await Promise.all([this.selectedHarness?.dispose(), this.selectedPi?.dispose(),
+        directory === undefined ? undefined : rm(directory, { recursive: true, force: true })]);
     }
   }
 
   private async installation(harness: VerifiedBundle["harness"], signal: AbortSignal, lockedVersion?: string): Promise<RuntimeInstallation> {
     if (this.adapter) return this.adapter.installation(harness.name, signal);
+    if (this.options.runtime !== undefined) {
+      const directory = this.options.configDirectory ?? process.cwd();
+      if (harness.name === "pi") {
+        this.selectedPi ??= new PiSdkSelection(this.options.runtime, directory, this.network, this.options.frozen);
+        const base = await describePiBundleRuntime(this.path, this.piArtifactDigest, this.piConfigurationDigest, this.piRuntime, signal);
+        return (this.selected = await this.selectedPi.get(base, signal)).installation;
+      }
+      if (harness.name === "dsh" && "source" in this.options.runtime && this.options.environmentName === "local") {
+        this.dshRuntime = await describeDshBundleRuntime("local", signal, harness.versionRange, this.dshRuntime, this.network);
+        return this.dshRuntime.installation;
+      }
+      this.selectedHarness ??= new BundleHarnessSelection(this.options.runtime, directory, this.options.environmentName ?? "local", this.network, this.options.frozen);
+      return (this.selected = await this.selectedHarness.get(harness, this.path, signal)).installation;
+    }
     if (harness.name === "dify") return difyRuntimeInstallation(signal);
     if (harness.name === "deepagents") return deepagentsBundleRuntimeInstallation(this.path, this.options.environmentName, signal);
     if (harness.name === "jiuwenswarm") return jiuwenswarmBundleRuntimeInstallation(this.path, this.options.environmentName, signal);
@@ -189,13 +215,14 @@ export class AgentBundleSolver implements Solver {
     const lockedVersion = previous?.bundle === identified.digest && previous.harness === "dsh"
       ? previous.harnessVersion : undefined;
     const installation = await this.installation(identified.harness, signal, lockedVersion);
-    const harnessVersion = identified.harness.name === "dsh" && this.dshRuntime
+    const harnessVersion = this.selected && identified.harness.name !== "pi" ? this.selected.version
+      : identified.harness.name === "dsh" && this.dshRuntime
       ? this.dshRuntime.version
       : await resolveHarnessVersion(identified.harness.name, signal);
     if (!dify && harnessVersion === undefined)
       throw new AgentBundleError("ENV_RUNTIME_INSTALL_FAILED", `unsupported harness: ${identified.harness.name}`);
     if (harnessVersion !== undefined) assertHarnessVersionCompatible(harnessVersion, identified.harness.versionRange);
-    if (identified.harness.name === "dsh" && Object.keys(policy).length > 0 && harnessVersion !== DSH_VERSION) {
+    if (identified.harness.name === "dsh" && Object.keys(policy).length > 0 && (harnessVersion !== DSH_VERSION || (this.options.runtime && !("version" in this.options.runtime)))) {
       unsupportedToolPolicy("dsh", `tool policy requires the validated runtime ${DSH_VERSION}`);
     }
     const reverified = await verifyBundleCandidate(this.path, identified.digest);
@@ -238,6 +265,28 @@ export class AgentBundleSolver implements Solver {
     if (identified.harness.name === "deepagents") {
       provenance.pythonRuntime = await deepagentsPythonProvenance(this.options.environmentName, signal);
     }
+    if (this.dshRuntime?.localDsh && this.options.runtime) {
+      provenance.runtimeSelection = "local";
+      provenance.runtimeReproducibility = "limited";
+      const { entry, version } = this.dshRuntime.localDsh;
+      const identity = await localDshIdentity(entry, version, signal);
+      provenance.runtimeSourceContent = identity.source;
+      provenance.runtimeDependencyContent = identity.dependencies;
+      provenance.installation = "external-dsh:" + createHash("sha256").update(installation.id).digest("hex");
+    }
+    if (this.selected !== undefined) {
+      const request = this.options.runtime;
+      provenance.runtimeSelection = request && "source" in request ? "local" : request && "version" in request ? "version" : "path";
+      provenance.runtimeReproducibility = provenance.runtimeSelection === "local" ||
+        ("locked" in this.selected && !this.selected.locked) ? "limited" : "locked";
+      if (this.selected.dependencyIdentity) provenance.runtimeDependencyContent = this.selected.dependencyIdentity;
+      provenance.runtimeContent = this.selected.identity;
+      provenance.runtimeRecipeContent = this.selected.recipeIdentity;
+      provenance.runtimeSourceContent = this.selected.sourceIdentity;
+      if ("distributionVersion" in this.selected && this.selected.distributionVersion !== undefined)
+        provenance.runtimeDistributionVersion = this.selected.distributionVersion;
+      if (identified.harness.name === "pi") provenance.piSdkVersion = this.selected.version;
+    }
     return provenance;
   }
 
@@ -268,8 +317,14 @@ export class AgentBundleSolver implements Solver {
         "ENV_RUNTIME_INSTALL_FAILED",
         "agentbundle requires an environment-prepared runtime and state directory",
       );
+    const extra = this.selected;
     const bundle = { network: this.network, path: this.path, model, auth: this.auth, options,
-      harnessVersion: this.harnessVersion };
+      harnessVersion: this.harnessVersion,
+      ...(extra && "deepagentsTarget" in extra && extra.deepagentsTarget ? { deepagentsTarget: extra.deepagentsTarget } : {}),
+      ...(extra && "jiuwenswarmPython" in extra && extra.jiuwenswarmPython ? { jiuwenswarmPython: extra.jiuwenswarmPython } : {}),
+      ...(extra && "dshEntry" in extra && extra.dshEntry ? { dshEntry: extra.dshEntry } : {}),
+      ...(extra && "dshSdkBase" in extra && extra.dshSdkBase ? { dshSdkBase: extra.dshSdkBase } : {}),
+    };
     if (candidate.harness.name === "deepagents") {
       if (this.options.environmentName === "docker") return prepareDeepagentsDocker(bundle, session, context, candidate);
       return prepareDeepagentsLocal(bundle, session, context, candidate);
