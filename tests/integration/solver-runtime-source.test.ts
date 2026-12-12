@@ -1,3 +1,7 @@
+import { bootstrap } from "../../src/application/plugins/bootstrap.js";
+import { loadConfig as loadExperiment } from "../../src/application/config.js";
+import { NetworkRuntime } from "../../src/infrastructure/network/runtime.js";
+import { frozenSource, latestNpm } from "../../src/runtimes/shared/latest.js";
 import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -97,7 +101,7 @@ test.each([
   }));
   expect(await runCli(["inspect", yaml], { out: line => stdout.push(line), error: () => {} })).toBe(0);
   expect(JSON.parse(stdout.at(-1)!).solverRuntime).toMatchObject({
-    solver: name, harness: name, source: "default", kind: "managed", status: "recognized", version: expect.any(String),
+    solver: name, harness: name, source: "default", kind: "managed", status: "recognized", version: "latest",
   });
 });
 
@@ -668,4 +672,119 @@ test("retained release locks are sufficient for a fresh worker and for offline r
       expect((await worker.runtimeInstallation(signal)).files.some(file => file.source === join(resumed.binding.path, "package-lock.json"))).toBe(true);
     } finally { await Promise.all([worker.dispose(), original.dispose(), resumed.dispose()]); }
   } finally { await prepared.dispose(); }
+});
+
+test.each([undefined, { version: "latest" }])("locks the default release once and resumes offline (%j)", async request => {
+  const root = await fixture();
+  const network = new NetworkRuntime();
+  const fetch = vi.spyOn(network, "fetch").mockResolvedValueOnce(Response.json({ name: "@openai/codex", version: "0.167.0" }))
+    .mockResolvedValue(new Response(null, { status: 503 }));
+  const solver = { name: "codex", config: request ? { runtime: request } : {} };
+  const lookup = () => ({ solverRuntimeInput: () => nativeRuntimeInput("codex", parseRuntimeSource(request), root, signal, network) });
+  const prepared = await prepareRaySolverRuntime(solver, "docker", root, lookup, signal);
+  try {
+    if (!prepared) throw Error("Expected a retained default release");
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0]?.[0]).toMatch(/@openai%2fcodex\/latest$/u);
+    const run = join(root, "run");
+    await retainRunSolverRuntime(run, { ...prepared.binding, dispose: prepared.dispose }, signal);
+    const resumed = await prepareRaySolverRuntime(solver, "docker", root, lookup, signal, run);
+    if (!resumed) throw Error("Missing archived runtime");
+    const selected = await frozenSource(request, resumed.binding.path, "codex");
+    expect(selected).toEqual({ version: "0.167.0", requested: "latest" });
+    expect(await readFile(join(resumed.binding.path, "package-lock.json"), "utf8")).toContain("@openai/codex");
+    expect(fetch).toHaveBeenCalledOnce();
+    await resumed.dispose();
+    await expect(prepareRaySolverRuntime(solver, "docker", root, lookup, signal)).rejects.toThrow("HTTP 503");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally { await prepared?.dispose(); await network.dispose(); }
+});
+
+test("latest follows the registry tag on each new resolution and rejects invalid metadata", async () => {
+  const network = new NetworkRuntime();
+  const name = "@openai/codex";
+  vi.spyOn(network, "fetch")
+    .mockResolvedValueOnce(Response.json({ name, version: "0.170.0" }))
+    .mockResolvedValueOnce(Response.json({ name, version: "0.171.0" }))
+    .mockResolvedValueOnce(Response.json({ name: "different-package", version: "0.171.0" }));
+  try {
+    await expect(latestNpm(name, signal, network)).resolves.toBe("0.170.0");
+    await expect(latestNpm(name, signal, network)).resolves.toBe("0.171.0");
+    await expect(latestNpm(name, signal, network)).rejects.toThrow("invalid npm");
+    expect(() => parseRuntimeSource({ version: "^0.170" })).toThrow();
+    expect(await inspectPiSdk(undefined, ".", {})).toMatchObject({ source: "default", version: "latest" });
+  } finally { await network.dispose(); }
+});
+
+test("the public SDK resolves an omitted runtime and records the actual version", async () => {
+  const root = await fixture();
+  const yaml = join(root, "experiment.yaml");
+  await writeFile(yaml, stringify({
+    services: { default: { model: "fixture", base_url: "https://model.invalid/v1", api: "openai-responses", api_key: "${KEY}" } },
+    benchmark: { name: "gsm8k", solver: "codex" },
+  }));
+  const fetch = vi.spyOn(NetworkRuntime.prototype, "fetch").mockImplementation(async () =>
+    Response.json({ name: "@openai/codex", version: "0.167.0" }));
+  try {
+    const config = await loadExperiment(yaml, {}, { KEY: "fixture-secret" });
+    const components = await bootstrap(config, root);
+    try {
+      expect(components.runtimeReference?.digest).toBeTruthy();
+      const solver = components.solver;
+      const [info] = await Promise.all([solver.provenance?.(signal), solver.runtimeInstallation?.(signal)]);
+      expect(info).toMatchObject({ harnessVersion: "0.167.0", runtimeSelection: "latest" });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally { await components.dispose(); }
+  } finally { fetch.mockRestore(); }
+});
+
+test("ZCode records the CLI version from the release commit instead of the desktop tag", async () => {
+  const network = new NetworkRuntime();
+  const commit = "1".repeat(40);
+  const lookup = vi.spyOn(network, "fetch")
+    .mockResolvedValueOnce(Response.json({ tag_name: "v4.0.0" }))
+    .mockResolvedValueOnce(Response.json({ sha: commit }))
+    .mockResolvedValueOnce(Response.json({ name: "zcode-cli", version: "0.18.0" }))
+    .mockResolvedValueOnce(new Response("source bytes"));
+  try {
+    const input = await nativeRuntimeInput("zcode", undefined, ".", signal, network);
+    try {
+      const lock = input?.files.find(file => file.target === "runtime/source-lock.json");
+      if (!lock) throw Error("Missing ZCode lock");
+      expect(lookup.mock.calls[2]?.[0]).toContain(commit + "/apps/zcode-cli/package.json");
+      expect(JSON.parse(await readFile(lock.source, "utf8"))).toMatchObject({
+        commit, cliVersion: "0.18.0", sha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+    } finally { await input?.dispose?.(); }
+  } finally { await network.dispose(); }
+});
+
+test("TRAE rejects a stable release missing checksummed sidecars", async () => {
+  const network = new NetworkRuntime();
+  vi.spyOn(network, "fetch").mockResolvedValueOnce(Response.json({
+    channel: "public", release_channel: "stable", version: "0.221.0", artifacts: [],
+  }));
+  try {
+    await expect(nativeRuntimeInput("trae", undefined, ".", signal, network)).rejects.toThrow("release artifact");
+  } finally { await network.dispose(); }
+});
+
+test("the latest DSH release cannot bypass the bundle version constraint", async () => {
+  const bundle = join(process.cwd(), "tests/fixtures/agentbundle/dsh-deepswe");
+  const network = new NetworkRuntime();
+  vi.spyOn(network, "fetch").mockResolvedValueOnce(Response.json({ name: "@deepseek-ai/dsh", version: "0.2.2-rc.5" }));
+  try {
+    expect(await inspectBundleHarness(bundle, undefined, ".", {}, "docker", signal)).toMatchObject({ version: "latest" });
+    await expect(bundleRuntimeInput(bundle, undefined, ".", signal, network, "docker")).rejects.toThrow(/0\.2\.2-rc\.1/u);
+  } finally { await network.dispose(); }
+});
+
+test("a missing latest archive cannot trigger fresh resolution on resume", async () => {
+  const root = await fixture();
+  await writeFile(join(root, "manifest.json"), JSON.stringify({ solverRuntime: { entry: "runtime", digest: "a".repeat(64) } }));
+  for (const config of [{}, { runtime: { version: "latest" } }]) {
+    await expect(prepareRaySolverRuntime({ name: "codex", config }, "docker", root, () => {
+      throw Error("Unexpected registry query");
+    }, signal, root)).rejects.toMatchObject({ code: "SOURCE_CHANGED" });
+  }
 });

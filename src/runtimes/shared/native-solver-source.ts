@@ -1,3 +1,4 @@
+import { latestNpm, releaseInput, wantsLatest } from "./latest.js";
 import { installedDependencyDigest, recipeIdentity } from "./runtime-resolver.js";
 import { mkdir, readFile, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -74,8 +75,8 @@ const installer = "runtimes/shared/assets/native-source-install.mjs";
 const npmFlags = ["--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"];
 
 // Freeze dependencies on the submitter. A worker must never resolve a range.
-async function freezeNpm(name: NativeSolverName, stage: string, signal: AbortSignal, network?: NetworkAccess) {
-  await runRuntimeCommand({ executable: "npm", args: ["install", "--package-lock-only", "--prefer-offline", ...npmFlags] }, stage, signal, network);
+async function freezeNpm(name: NativeSolverName, stage: string, signal: AbortSignal, network?: NetworkAccess, refresh = false) {
+  await runRuntimeCommand({ executable: "npm", args: ["install", "--package-lock-only", refresh ? "--prefer-online" : "--prefer-offline", ...npmFlags] }, stage, signal, network, "host");
   const lock = join(stage, "package-lock.json");
   const content = await readFile(lock, "utf8");
   if (/https?:\/\/[^/\s"]+@|[?&](?:token|password|access_token)=/iu.test(content))
@@ -86,8 +87,16 @@ async function freezeNpm(name: NativeSolverName, stage: string, signal: AbortSig
 export async function nativeRuntimeInput(name: NativeSolverName, source: RuntimeSource | undefined,
   directory: string, signal: AbortSignal, network?: NetworkAccess, environment = "docker",
   config: Record<string, unknown> = {}): Promise<SolverRuntimeInput | undefined> {
-  if (!source) return;
   const recipe = recipes[name];
+  if (wantsLatest(source)) {
+    if (recipe.latest) {
+      const { version, assets } = await recipe.latest(signal, network);
+      return releaseInput(name, version, signal, undefined, assets);
+    }
+    if (!recipe.npm) throw unavailable(name, "no latest release channel");
+    const version = await latestNpm(recipe.npm, signal, network);
+    return releaseInput(name, version, signal, await nativeRuntimeInput(name, { version, requested: "latest" }, directory, signal, network, environment, config));
+  }
   if ("version" in source && await official(name, source.version, signal)) {
     if (!recipe.npm) return;
     const base = await recipe.install(signal);
@@ -102,7 +111,7 @@ export async function nativeRuntimeInput(name: NativeSolverName, source: Runtime
     if ("version" in source) {
       const manifest = join(stage, "package.json");
       await writeFile(manifest, JSON.stringify({ private: true, name: "arsi-evaluator-" + name, dependencies: { [recipe.npm!]: source.version } }));
-      const lock = await freezeNpm(name, stage, signal, network);
+      const lock = await freezeNpm(name, stage, signal, network, source.requested === "latest");
       return { entry: "runtime", files: [{ source: manifest, target: "runtime/package.json" },
         { source: lock, target: "runtime/package-lock.json" }], dispose };
     }
@@ -288,8 +297,8 @@ export async function inspectNativeSolver(name: NativeSolverName, source: Runtim
   const selection = source === undefined ? "default" : "version" in source ? "version" : "path" in source ? "path" : "local";
   try {
     if (source === undefined || "version" in source) {
-      const version = source?.version ?? await pinnedVersion(name, context.signal);
-      if (source) checkPolicy(name, config, await official(name, version, context.signal));
+      const version = source?.version ?? "latest";
+      if (version !== "latest") checkPolicy(name, config, await official(name, version, context.signal));
       const target = inspectionPlatform(context.experiment);
       if (target && recipes[name].releasePlatform && target !== recipes[name].releasePlatform)
         throw unavailable(name, "the verified release only provides a Linux amd64 artifact");
@@ -361,10 +370,12 @@ export function createNativeRuntimeProvider(name: NativeSolverName, source: Runt
   let pending: Promise<{ installation: RuntimeInstallation; provenance: SolverProvenance }> | undefined;
 
   async function prepare(signal: AbortSignal) {
-    const base = await install(signal);
-    const pinned = "version" in source && await official(name, source.version, signal);
+    const frozenRelease = recipe.latest && "version" in source && runtime.solverRuntimeBinding
+      ? { root: runtime.solverRuntimeBinding.path, version: source.version } : undefined;
+    const base = await install(signal, frozenRelease);
+    const pinned = "version" in source && (frozenRelease !== undefined || await official(name, source.version, signal));
     checkPolicy(name, config, pinned);
-    const selection = "version" in source ? "version" : "path" in source ? "path" : "local";
+    const selection = "version" in source ? source.requested ?? "version" : "path" in source ? "path" : "local";
     const direct = selection === "local" && runtime.environmentName === "local";
     let installation = base;
     let version: string | undefined;
@@ -472,7 +483,7 @@ export function createNativeRuntimeProvider(name: NativeSolverName, source: Runt
     if (release && "version" in source && release.version !== source.version)
       throw unavailable(name, "package lock does not match the requested version");
     const sourceDigest = "version" in source ? fingerprintConfig({ name, version: source.version,
-      integrity: release?.integrity ?? null }) :
+      integrity: release?.integrity ?? (frozenRelease ? runtime.solverRuntimeBinding?.digest : null) }) :
       runtimeSourceIdentity(sourceInventory, selectedFiles.filter(f => !lockNames.test(f.target)).map(f => f.target), version);
     const patch = inventory.files.find(file => file.target === "capability-patch.json");
     const provenance: SolverProvenance = {

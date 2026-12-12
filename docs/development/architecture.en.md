@@ -88,7 +88,7 @@ Offline reports use [application/report/](../../src/application/report) to load 
 
 Cordis Solver factories inject runtime providers. Each CLI declares its source, entry and probes in `adapter.ts` and owns its builder under `assets`. Shared code collects Git or directory inputs and prepares locks. Installation and provenance share a single resolution. The plugin lifecycle releases staging resources. SimpleAgent and AgentBundle share Pi SDK selection while Bundle identity stays separate.
 
-The submitter stages explicit inputs through `solverRuntimeInput`. Portable configuration preserves the selection. The `solverRuntime` field carries the archive digest and relative entry. Coordinators and workers receive an explicit `solverRuntimeBinding`. Generic `resolvePath` handles experiment paths only. Run storage keeps private archives for retries and Jobs excludes them from report downloads. Workers compare complete provenance. Resume allows launcher updates when source and dependencies match.
+The submitter stages inputs through `solverRuntimeInput`. For managed releases, omitted selections and `latest` resolve once and archive the exact version alongside installation locks or source commits. Inspection reports the selector offline. Workers, resume and retry reuse the archived choice. Portable configuration preserves the selection. The `solverRuntime` field carries the archive digest and relative entry. Coordinators and workers receive an explicit `solverRuntimeBinding`. Generic `resolvePath` handles experiment paths only. Run storage keeps private archives for retries and Jobs excludes them from report downloads. Workers compare complete provenance. Resume allows launcher updates when source and dependencies match.
 
 ## Retry, Ray, and Docker
 

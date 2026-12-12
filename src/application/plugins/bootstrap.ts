@@ -17,7 +17,7 @@ export async function bootstrap(
   const registry = await openPluginRegistry(patchPath,
     options.plugins === undefined ? {} : { plugins: options.plugins.map(plugin => plugin.id) });
   try {
-    const components = await createRunComponents(registry, config, experimentDir, onWarning, imageConfigFingerprint, options);
+    const components = await createRunComponents(registry, config, experimentDir, onWarning, imageConfigFingerprint, { ...options, prepareRuntime: options.prepareRuntime ?? true });
     return { ...components, dispose: () => registry.dispose() };
   } catch (error) {
     await registry.dispose();

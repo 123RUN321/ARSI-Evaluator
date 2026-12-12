@@ -6,7 +6,9 @@ Benchmark 决定任务和评分，Solver 决定模型请求或 Agent 怎样执�
 
 ## 选择运行时来源
 
-省略 `benchmark.solver.config.runtime` 即使用 Evaluator 默认安装方式。为对比已发布的 CLI 版本，可以在实验中选择精确版本。
+省略 `benchmark.solver.config.runtime` 或写 `runtime: { version: latest }`，新实验会在准备时查询最新发布版本。npm 包使用配置源的 `latest` 标签，可能指向 RC。TRAE 使用公开稳定版，ZCode 使用最新 GitHub Release 对应源码中的 CLI 版本，Hermes 使用最新 GitHub Release，DeepAgents 选择配置的 Python 索引中未撤回的最新稳定版 wheel。JiuwenSwarm 沿用配套的 Headless 工作区，Dify 使用远端服务。
+
+`inspect` 离线显示 `latest`。`warmup` 和每次新 `run` 分别解析一次，可能选到不同版本。实验在 `manifest.json` 的 `solverProvenance` 中记录实际的 `harnessVersion` 或 `piSdkVersion`。Worker、续跑和补测复用原实验的归档，仍受下文的可复现性限制。发布源不可达、Bundle 版本范围不匹配或所需补丁不可用时，准备会失败。可通过 `--network` 配置网络，或像下面这样显式固定版本。
 
 ```yaml
 benchmark:
@@ -23,7 +25,7 @@ benchmark:
 | Solver / Harness | 来源说明 |
 | --- | --- |
 | Codex、OpenCode、Qwen Code、ZCode | 支持各自识别的源码布局。Codex 用 Cargo，OpenCode 用 Bun，Qwen Code 用仓库的构建和 bundle 脚本，ZCode 用 pnpm 构建 CLI。 |
-| Claude Code、CodeBuddy、Kimi Code、MiniMax Code | 可以指定 npm 精确版本、可识别的安装目录或 npm 包。依赖默认版本补丁的工具开关受校验约束。 |
+| Claude Code、CodeBuddy、Kimi Code、MiniMax Code | 可以指定 npm 精确版本、可识别的安装目录或 npm 包。依赖特定版本补丁的工具开关受校验约束。 |
 | TRAE、ZCode | 正式版本必须有 Evaluator 能验证的发布记录。也可以提供带配套资源的产物。 |
 | SimpleAgent、AgentBundle Pi | `runtime` 选择 Pi SDK。AgentBundle 继续按 Bundle 声明校验适配器版本。 |
 | AgentBundle DSH、Hermes、DeepAgents、JiuwenSwarm | `config.path` 指向 Bundle，`config.runtime.path` 指向 Harness。DSH 支持 npm 包和工作区，Hermes 支持 release tag 和兼容 checkout，DeepAgents 支持 Python 项目和纯 Python wheel，JiuwenSwarm checkout 须提供 `jiuwenswarm-process` 及 Docker 安装所需配套 wheel。 |
@@ -31,7 +33,7 @@ benchmark:
 
 JiuwenSwarm 请用 `runtime.path` 或 `runtime.source: local` 选择带 headless 入口的 checkout。Local 环境使用该 checkout 通过 `uv sync` 准备的 Python 环境。当前没有可验证的 headless 发布物，因此 `runtime.version` 不适用于 JiuwenSwarm。`inspect` 显示 Python 发行版版本，例如 `0.2.5b1`，Bundle 按对应的兼容版本 `0.2.5` 校验。
 
-运行 `arsi-evaluator inspect experiment.yaml`，查看 `solverRuntime` 的来源、布局、可读版本和目标平台。识别成功后运行 `arsi-evaluator warmup experiment.yaml`，在任务环境中准备并验证实际 CLI。在使用 Docker 的 Ray 或 Ray Jobs 实验中，Evaluator 会分发显式选择的宿主来源快照。
+运行 `arsi-evaluator inspect experiment.yaml`，查看 `solverRuntime` 的来源、布局、可读版本和目标平台。识别成功后运行 `arsi-evaluator warmup experiment.yaml`，在任务环境中准备并验证实际 CLI。在使用 Docker 的 Ray 或 Ray Jobs 实验中，Evaluator 会分发已解析的版本、依赖锁或宿主来源快照。
 
 ### 构建兼容的自定义 CLI
 
@@ -59,7 +61,11 @@ benchmark:
 
 Git 工作区按磁盘内容收集已跟踪文件和未被忽略的新增文件，包括 `src/session` 下的修改。请包含依赖锁、初始化子模块、移除认证文件，并把实验输出放在源码树外。原生 CLI 在 Local 下使用 `source: local` 直接调用本机安装。无法迁移依赖时，Docker 需要显式指定源码或目标平台的产物。
 
-在 `manifest.json` 的 `solverProvenance` 中分别比较源码摘要 `runtimeSourceContent` 和依赖摘要 `runtimeDependencyContent`。`runtimeContent` 还覆盖安装和启动步骤。通过选择器安装的 CLI 可在 `agent/solver-runtime.json` 中记录平台与入口摘要。`limited` 表示仅适合单次探索，未验证的本机依赖和任意构建步骤限制 Ray 分发与续跑。补测需保留含有源码的私有目录 `.solver-runtime`。
+在 `manifest.json` 的 `solverProvenance` 中分别比较源码摘要 `runtimeSourceContent` 和依赖摘要 `runtimeDependencyContent`。`runtimeRecipeContent` 标识安装步骤、启动脚本和探针，`runtimeContent` 标识完整安装输入。使用自选入口安装的原生 CLI 还会在 `agent/solver-runtime.json` 记录目标平台和入口文件摘要。默认安装路径不保证有该文件。
+
+`runtimeReproducibility: limited` 只支持本次单机实验，不能用于 Ray、续跑或补测。自定义 `build`、以解释器启动的自定义 `entry` 和直接使用本机安装都属于这一类。需要跨节点或补测时，请提供可迁移的原生二进制或适配器能识别的带锁发布包。补测应保留原运行的私有目录 `.solver-runtime`，其中可能包含源码。请勿将该目录作为公开报告分享。
+
+Pi、DSH 和 JiuwenSwarm 只在 Local 支持 `source: local`。DeepAgents 和 Hermes 请使用 `path` 或支持的精确版本。Hermes、JiuwenSwarm 和 Local DeepAgents 暂按 `limited` 处理。Docker DeepAgents 在提交端使用 `uv pip compile` 为 Linux/amd64 和 Python 3.12 生成带哈希的依赖锁，提交端需安装 uv 并能访问相关 wheel。
 
 ## 控制工具和网页访问
 
@@ -248,7 +254,7 @@ benchmark:
 
 Codex 保留 `exec` 入口。评测器通过进程内的本地 MCP 提供独立的 `web_fetch`，可在关闭搜索时读取网页正文。关闭抓取会同时撤下 Codex 自带的搜索和打开网页组合工具，此时由补充工具提供搜索并返回来源 URL。同时设置 `webSearch: enabled`、`webFetch: enabled` 和 `mcp: disabled` 时，只开放原生组合工具。模型服务决定该工具是否能打开网页正文。关闭 MCP 后，显式开启抓取也必须显式开启搜索。显式开启搜索且关闭抓取同样会在启动前报错。`tools: none` 同时移除补充搜索和抓取，自行声明的 MCP 仍按 `mcp` 开关执行。
 
-`codex` 在本机或 Docker 的任务目录运行 Codex CLI。Evaluator 在首次准备时安装固定版本 `0.167.0`，认证来自所选模型服务。将以下配置保存为实验 YAML，设置 `CODEX_MODEL`、`CODEX_ENDPOINT` 和 `CODEX_API_KEY` 后运行。
+`codex` 在本机或 Docker 的任务目录运行 Codex CLI。Evaluator 在首次准备时安装所选版本，认证来自所选模型服务。将以下配置保存为实验 YAML，设置 `CODEX_MODEL`、`CODEX_ENDPOINT` 和 `CODEX_API_KEY` 后运行。
 
 ```yaml
 services:
@@ -279,7 +285,7 @@ output:
 
 当任务网络允许抓取时，Claude Code 默认向主 Agent 和子 Agent 开放原生 WebFetch，并设置 `skipWebFetchPreflight` 跳过 Anthropic 的域名安全名单查询。任务使用 `none`、`model-api` 网络，或配置 `webFetch: disabled`、`tools: none` 时，会移除 WebFetch。
 
-Evaluator 在本机和 Docker 中安装固定版本的 Claude Code `2.1.322`。保存以下实验配置，设置 `CLAUDE_MODEL`、`CLAUDE_ENDPOINT` 和 `CLAUDE_API_KEY` 后运行。
+Evaluator 在本机和 Docker 中安装所选版本的 Claude Code。保存以下实验配置，设置 `CLAUDE_MODEL`、`CLAUDE_ENDPOINT` 和 `CLAUDE_API_KEY` 后运行。
 
 ```yaml
 services:
@@ -310,7 +316,7 @@ output:
 
 ZCode 的自定义模型路由通过补充 MCP 提供搜索。`webSearch: enabled` 与 `mcp: disabled` 不能同时设置。关闭 MCP 时仍可独立使用原生 `WebFetch`。
 
-Evaluator 在准备运行时时从固定源码归档构建 ZCode CLI `0.17.1`。首次运行或预热需要访问 GitHub 和 npm registry，后续运行复用构建缓存。预热无需模型密钥。镜像源配置见[网络配置指南](network.zh-CN.md)。
+Evaluator 在准备运行时时从解析到的 Git 提交构建 ZCode CLI。首次运行或预热需要访问 GitHub 和 npm registry，后续运行复用构建缓存。预热无需模型密钥。镜像源配置见[网络配置指南](network.zh-CN.md)。
 
 ```yaml
 services:
@@ -350,7 +356,7 @@ output:
 
 TRAE 的原生 WebFetch 可独立于 MCP 使用。原生搜索需要可用的认证；`mcp: disabled` 会移除评测器补充的搜索服务。
 
-Evaluator 在 x64 Windows、WSL 和 Linux Docker 中下载并缓存官方 `traecli` 版本 `0.214.1`。首次运行或预热需要访问 TRAE 发布 CDN，预热无需模型密钥。下载代理使用现有的[网络配置](network.zh-CN.md)。
+Evaluator 在 x64 Windows、WSL 和 Linux Docker 中下载并缓存所选版本的官方 `traecli`。首次运行或预热需要访问 TRAE 发布 CDN，预热无需模型密钥。下载代理使用现有的[网络配置](network.zh-CN.md)。
 
 设置 `TRAE_MODEL`、`TRAE_ENDPOINT` 和 `TRAE_API_KEY` 后运行以下实验。
 
@@ -386,7 +392,7 @@ output:
 
 2.183.0 使用锁定版本补丁，使 `skills: disabled` 同时关闭项目和插件技能。同一插件的 MCP 仍可在 `mcp` 缺省时运行。
 
-Evaluator 在 x64 Windows、WSL 和 Linux Docker 中安装并缓存独立发布的 `@tencent-ai/codebuddy-code` 版本 `2.183.0`。首次预热或运行使用配置的 npm registry，预热无需模型密钥。设置 `CODEBUDDY_MODEL`、`CODEBUDDY_ENDPOINT` 和 `CODEBUDDY_API_KEY` 后运行以下实验。
+Evaluator 在 x64 Windows、WSL 和 Linux Docker 中安装并缓存所选版本的 `@tencent-ai/codebuddy-code`。首次预热或运行使用配置的 npm registry，预热无需模型密钥。设置 `CODEBUDDY_MODEL`、`CODEBUDDY_ENDPOINT` 和 `CODEBUDDY_API_KEY` 后运行以下实验。
 
 ```yaml
 services:
@@ -422,9 +428,9 @@ output:
 
 CodeBuddy 2.183.0、Kimi 2.7.0 和 MiniMax 0.7.8 在安装时校验并应用 Evaluator 的版本补丁。CodeBuddy 可以关闭项目和插件技能。Kimi 可关闭技能和项目 MCP，MiniMax 可关闭项目 MCP，并能在派发主请求前执行轮次上限。Solver 来源记录中的 `capabilityPatchSha256` 标识实际补丁，安装目录的 `capability-patch-receipt.json` 保存每个文件修改前后的 SHA-256。
 
-Evaluator 固定安装以下正式 CLI；不读取宿主已有登录状态，也不使用旧版 Python Kimi CLI。
+Evaluator 默认安装以下 CLI 的最新版本；不读取宿主已有登录状态，也不使用旧版 Python Kimi CLI。
 
-| Solver 名 | 安装包 | 版本 | 轮次配置对应操作 |
+| Solver 名 | 安装包 | 已验证的参考版本 | 轮次配置对应操作 |
 | --- | --- | --- | --- |
 | `qwencode` | `@qwen-code/qwen-code` | `0.28.0` | `--max-session-turns`、`model.maxSessionTurns`，并限制本次尝试发出的模型请求数，避免 ACP 忽略启动参数 |
 | `kimicode` | `@moonshot-ai/kimi-code` | `2.7.0` | `loop_control.max_steps_per_turn` |
@@ -508,7 +514,7 @@ output:
   directory: ./results/gsm8k-agentbundle
 ```
 
-`AGENT_BUNDLE_PATH` 建议使用绝对路径。Evaluator 会读取 Bundle 声明的 Harness，检查内容身份，再选择适配器，不通过目录名猜测。本地 Harness 还会检查固定版本是否满足声明范围；远程 Dify 的版本限制见下文。Bundle 修改后应开始新 run。
+`AGENT_BUNDLE_PATH` 建议使用绝对路径。Evaluator 会读取 Bundle 声明的 Harness，检查内容身份，再选择适配器，不通过目录名猜测。本地 Harness 还会检查解析出的版本是否满足声明范围；远程 Dify 的版本限制见下文。Bundle 修改后应开始新 run。
 
 | Harness 声明 | 对应使用方式 |
 | --- | --- |
@@ -523,7 +529,9 @@ output:
 
 已有安装位置可用 `dshhome`、`dshprofile`、`hermeshome`、`jiuwenswarmhome` 等 Solver 配置指定；`jiuwenswarmTimeoutSeconds` 只针对对应 Harness。pi 的额外设置放在 `benchmark.solver.config.pi.settings`，其他 Harness 不接受这个字段。
 
-Docker 下，DSH 默认使用固定版本 0.2.2-rc.1。如果该版本不满足 Bundle 的 `harness.version`，Solver 从配置的 npm 源选择符合范围的最高版本。范围需要显式包含预发布版才能匹配 RC。Local 环境使用同一范围校验本机已安装的 DSH。
+本机 DSH 只做文本题时可以不安装图片 SDK。图片题要求使用已验证的 CLI 版本 0.2.2-rc.1，且从该入口能加载同版本的 `@deepseek-ai/dsh-sdk-client` 和 `@deepseek-ai/dsh-llm/assistant-stream`。`inspect` 静态检查这两个模块，提示缺包或版本不匹配。Evaluator 不改写本机安装。显式指定 `runtime.source: local` 时，分别记录 CLI 和实际依赖的摘要，依赖摘要包含选用的图片 SDK。该模式仍只适合单次本机实验。
+
+Local 和 Docker 默认安装 npm 的 DSH `latest` 版本，同时检查 Bundle 的 `harness.version`。范围必须显式包含预发布版才能匹配 RC。若要使用本机 DSH，在 Local 中选择 `runtime: { source: local }`。
 
 支持输出限额的 Bundle 使用 Solver 的 `maxTokens` 覆盖服务同名字段。Evaluator 的配置与执行方式见本页；Bundle 的制作、格式与安装见上述 AgentBundle 项目文档。
 

@@ -10,7 +10,7 @@ import { expectNonEmptyString, expectRecord, rejectUnknown } from "../../core/va
 import type { ContainerPlatform, RuntimeInstallation, RuntimeInstallCommand } from "../../core/contracts/environment.js";
 
 type Entry = { executable: string; args: string[] };
-export type RuntimeSource = { version: string } | { path: string; build?: RuntimeInstallCommand[]; entry?: Entry } | { source: "local" };
+export type RuntimeSource = { version: string; requested?: "latest" } | { path: string; build?: RuntimeInstallCommand[]; entry?: Entry } | { source: "local" };
 
 function command(value: unknown, label: string, entry = false): RuntimeInstallCommand {
   const record = expectRecord(value, label);
@@ -45,7 +45,7 @@ export function parseRuntimeSource(value: unknown, native = false): RuntimeSourc
     throw new TypeError(label + " must select exactly one of version, path or source: local");
   if (config.version !== undefined) {
     const version = expectNonEmptyString(config.version, label + ".version");
-    if (!/^\d[A-Za-z0-9.+!-]*$/u.test(version)) throw new TypeError(label + ".version must be an exact release version");
+    if (version !== "latest" && !/^\d[A-Za-z0-9.+!-]*$/u.test(version)) throw new TypeError(label + ".version must be an exact release version or latest");
     return { version };
   }
   if (config.path !== undefined) return { path: expectNonEmptyString(config.path, label + ".path") };

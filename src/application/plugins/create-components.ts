@@ -11,12 +11,15 @@ import type { PluginFactoryContext } from "../../core/contracts/plugin.js";
 import type { PluginActivation } from "../../core/contracts/plugin-extension.js";
 import { fingerprintImageConfig } from "../../core/policies/image-config.js";
 import type { ConfigTransportLookup, SolverRuntimeBinding } from "../../core/contracts/config-transport.js";
-import { retainRunSolverRuntime } from "../../infrastructure/ray/solver-runtime-input.js";
+import { prepareRaySolverRuntime, retainRunSolverRuntime } from "../../infrastructure/ray/solver-runtime-input.js";
 
 export type RunComponentOptions = {
   plugins?: PluginActivation[];
   signal?: AbortSignal;
   solverRuntimeBinding?: SolverRuntimeBinding;
+  /** Only the submitting process may resolve a moving release. */
+  prepareRuntime?: boolean;
+  resumeDirectory?: string;
 };
 
 export function createPluginRuntime(config: LoadedConfig, experimentDir: string, pluginPatchPath?: string, onWarning?: (message: string) => void, configTransport?: ConfigTransportLookup, network = new NetworkRuntime(config.network)) {
@@ -98,22 +101,32 @@ export async function createRunComponents(
   const createScheduler = ctx.evaluator.prepare("scheduler", config.experiment.scheduler);
 
   const runtime = { ...createPluginRuntime(config, experimentDir, patch.patchPath ?? undefined, onWarning, (role, name) => ctx.evaluator.configTransport(role, name)),
-    ...(options.solverRuntimeBinding === undefined ? {} : { solverRuntimeBinding: options.solverRuntimeBinding }),
     ...(options.signal ? { signal: options.signal } : {}),
     ...(imageConfigFingerprint ? { imageConfigFingerprint } : {}) };
   registry.ctx.effect(() => () => runtime.network.dispose(), "Network client lifecycle");
   const benchmark = await instantiateBenchmark(registry, config, runtime);
-  const environment = await createEnvironment(runtime);
-  const solver = await createSolver(runtime);
+  let binding = options.solverRuntimeBinding;
+  if (options.prepareRuntime && !binding) {
+    const { solver, environment, scheduler } = config.experiment;
+    const prepared = await prepareRaySolverRuntime(solver, environment.name, experimentDir,
+      (role, name) => ctx.evaluator.configTransport(role, name), options.signal ?? new AbortController().signal,
+      options.resumeDirectory, runtime.network, scheduler.name !== "ray");
+    if (prepared) {
+      registry.ctx.effect(() => prepared.dispose, "Frozen solver runtime");
+      binding = prepared.binding;
+    }
+  }
+  const bound = binding ? { ...runtime, solverRuntimeBinding: binding } : runtime;
+  const environment = await createEnvironment(bound);
+  const solver = await createSolver(bound);
   const reportingRuntime = { configDirectory: runtime.configDirectory, resolvePath: runtime.resolvePath };
   const metrics: Metrics[] = [];
   for (const createMetric of createMetrics) metrics.push(await createMetric(reportingRuntime));
   const reporter = await createReporter(reportingRuntime);
   let store = await createStore(runtime);
   for (const createDecorator of createDecorators) store = await (await createDecorator(runtime))(store);
-  const scheduler = await createScheduler(runtime);
+  const scheduler = await createScheduler(bound);
 
-  const binding = options.solverRuntimeBinding;
   return {
     ...(binding ? {
       runtimeReference: { digest: binding.digest, entry: binding.entry },

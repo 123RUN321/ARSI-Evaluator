@@ -1,3 +1,4 @@
+import { frozenSource } from "../../runtimes/shared/latest.js";
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { resolveAgentXPython } from "../../runtimes/agentx/runtime.js";
@@ -39,8 +40,9 @@ function registerNativeSolver<T extends AgentLimits>(ctx: Context, name: NativeS
   ctx.evaluator.register("solver", name, value => {
     const { runtime, config } = splitRuntimeConfig(value, name);
     return { config: validate(config), source: parseRuntimeSource(runtime, true) };
-  }, ({ config, source }, runtime) => {
-    const provider = source && createNativeRuntimeProvider(name, source, runtime, { ...config });
+  }, async ({ config, source }, runtime) => {
+    const resolved = await frozenSource(source, runtime.solverRuntimeBinding?.path, name);
+    const provider = resolved && createNativeRuntimeProvider(name, resolved, runtime, { ...config });
     if (provider) ctx.effect(() => () => provider.dispose(), name + " selected runtime");
     return create(config, runtime, provider);
   }, { solverRuntimeInput: (config, directory, signal, network, environment) =>
@@ -94,7 +96,8 @@ export function apply(ctx: Context): void {
     "solver",
     "agentbundle",
     parseAgentBundleConfig,
-    (config, runtime) => {
+    async (config, runtime) => {
+      const selected = await frozenSource(config.runtime, runtime.solverRuntimeBinding?.path);
       const bound = bindSolverService(runtime);
       const solver = new AgentBundleSolver(runtime.resolvePath(config.path), bound.model, bound.auth, undefined, {
         limits: {
@@ -103,7 +106,7 @@ export function apply(ctx: Context): void {
           ...(config.contextWindow === undefined ? {} : { contextWindow: config.contextWindow }),
         },
         environmentName: runtime.environmentName ?? "local",
-        ...(config.runtime === undefined ? {} : { runtime: config.runtime, configDirectory: runtime.configDirectory,
+        ...(selected === undefined ? {} : { runtime: selected, configDirectory: runtime.configDirectory,
           ...(runtime.solverRuntimeBinding ? { frozen: runtime.solverRuntimeBinding.path } : {}) }),
         ...pickSolverToolPolicy(config),
         ...(config.dshhome === undefined ? {} : { dshhome: runtime.resolvePath(config.dshhome) }),
@@ -134,7 +137,8 @@ export function apply(ctx: Context): void {
     "solver",
     "simpleagent",
     parseSimpleAgentConfig,
-    (config, runtime) => {
+    async (config, runtime) => {
+      const selected = await frozenSource(config.runtime, runtime.solverRuntimeBinding?.path, "pi");
       const bound = bindSolverService(runtime);
       const solver = new SimpleAgentSolver(
         modelWithLimits(bound.model, config),
@@ -151,7 +155,7 @@ export function apply(ctx: Context): void {
           ...(config.bundle?.webSearchTools === undefined ? {} : { webSearchTools: config.bundle.webSearchTools }),
           ...(config.bundle?.webFetchTools === undefined ? {} : { webFetchTools: config.bundle.webFetchTools }),
         },
-        config.runtime === undefined ? undefined : new PiSdkSelection(config.runtime, runtime.configDirectory, runtime.network, runtime.solverRuntimeBinding?.path),
+        selected === undefined ? undefined : new PiSdkSelection(selected, runtime.configDirectory, runtime.network, runtime.solverRuntimeBinding?.path),
       );
       ctx.effect(() => () => solver.dispose(), "simpleagent staging lifecycle");
       return solver;

@@ -35,7 +35,7 @@ export type SolverRuntimeInspection = {
   buildSystem?: string;
   dependencyLock?: string;
   reproducibility?: "locked" | "limited" | "pending";
-  validation?: { layout: "passed"; toolPolicy: "passed"; platform: "passed" | "pending"; protocol: "pending" };
+  validation?: { layout: "passed"; toolPolicy: "passed" | "pending"; platform: "passed" | "pending"; protocol: "pending" };
   status: "recognized" | "unavailable";
   diagnostic?: string;
 };

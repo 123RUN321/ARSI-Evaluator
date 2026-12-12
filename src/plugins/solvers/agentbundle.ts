@@ -276,7 +276,7 @@ export class AgentBundleSolver implements Solver {
     }
     if (this.selected !== undefined) {
       const request = this.options.runtime;
-      provenance.runtimeSelection = request && "source" in request ? "local" : request && "version" in request ? "version" : "path";
+      provenance.runtimeSelection = request && "source" in request ? "local" : request && "version" in request ? request.requested ?? "version" : "path";
       provenance.runtimeReproducibility = provenance.runtimeSelection === "local" ||
         ("locked" in this.selected && !this.selected.locked) ? "limited" : "locked";
       if (this.selected.dependencyIdentity) provenance.runtimeDependencyContent = this.selected.dependencyIdentity;

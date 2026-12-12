@@ -26,7 +26,7 @@ export async function freezeDeepagents(bundle: string, version: string,
       "pip", "compile", "--no-header", "--no-annotate", "--no-build", "--generate-hashes", "--python-version", "3.12",
       "--python-platform", "x86_64-unknown-linux-gnu", ...(candidate ? ["--no-emit-package", "deepagents"] : []),
       "--output-file", pins, "request.in", join(bundle, "pyproject.toml"),
-    ] }, stage, signal, network);
+    ] }, stage, signal, network, "host");
     const content = await readFile(pins, { encoding: "utf8", signal });
     if (!content.trim() || /@|:\/\/|^-{1,2}[a-z]/mu.test(content) || !content.includes("--hash=sha256:"))
       throw unavailable("deepagents", "Docker requires a portable hashed wheel lock");

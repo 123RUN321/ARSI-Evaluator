@@ -248,9 +248,10 @@ export async function runRuntimeCommand(
   root: string,
   signal: AbortSignal,
   network?: import("../../core/contracts/network.js").NetworkAccess,
+  location: "runtime" | "host" = "runtime",
 ): Promise<void> {
   const localCommand = runtimeCommand(command, root);
-  if (network) localCommand.env = network.environment("runtime", localCommand.env);
+  if (network) localCommand.env = network.environment(location, localCommand.env);
   // A portable recipe names Node; local execution uses the interpreter already
   // checked by LocalEnvironment, including Windows CreateProcess without PATH search.
   if (localCommand.executable === "node") localCommand.executable = process.execPath;

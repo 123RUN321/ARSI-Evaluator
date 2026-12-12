@@ -237,8 +237,15 @@ export async function prepareRaySolverRuntime(selection: Selection, environment:
   lookup: ConfigTransportLookup, signal: AbortSignal, resume?: string, network?: NetworkAccess, local = false) {
   const previous = resume === undefined ? undefined : await readRunSolverRuntime(resume, signal);
   const request = selection.config.runtime;
-  if (previous && request && typeof request === "object" && "version" in request &&
-      await fileDigest(previous.file, signal) === previous.digest) return { binding: previous, dispose: async () => undefined };
+  const versionRequest = request && typeof request === "object" && "version" in request ? request : undefined;
+  if (resume && !previous && (request === undefined || versionRequest?.version === "latest")) {
+    // Older runs used bundled resources without an archive. Never replace a lost archive with today's latest.
+    const manifest = JSON.parse(await readFile(join(resume, "manifest.json"), { encoding: "utf8", signal }));
+    if (manifest.solverRuntime || versionRequest) throw new EvaluatorError("SOURCE_CHANGED", "Missing original solver runtime archive");
+    return undefined;
+  }
+  if (previous && (request === undefined || versionRequest))
+    return { binding: previous, dispose: async () => undefined };
   const payload = await stageSolverRuntime(selection, environment, directory, lookup, signal, network, local);
   if (!payload) {
     if (previous) throw new EvaluatorError("SOURCE_CHANGED", "Selected runtime source is unavailable");

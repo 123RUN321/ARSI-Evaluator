@@ -6,7 +6,9 @@ Benchmarks define tasks and scoring; solvers define model requests and agent exe
 
 ## Choose a runtime source
 
-Omit `benchmark.solver.config.runtime` to use the Evaluator default. To compare published versions, select an exact release in your experiment.
+Omit `benchmark.solver.config.runtime` or set `runtime: { version: latest }` to resolve the latest release during preparation. npm uses the configured registry's `latest` tag, which may point to an RC. TRAE uses the public stable channel. ZCode reads the CLI version from the latest GitHub release's source. Hermes uses the latest GitHub release. DeepAgents selects the latest stable, non-yanked wheel on the configured Python index. JiuwenSwarm retains its companion headless checkout and Dify uses the remote service.
+
+`inspect` reports `latest` offline. Each `warmup` and new `run` resolves independently, so versions may differ. Check `solverProvenance.harnessVersion` or `solverProvenance.piSdkVersion` in `manifest.json` for the actual release. Workers, resume and retry reuse the archived inputs subject to the reproducibility limits below. Preparation fails if the registry is unavailable, the Bundle range excludes the release, or the release lacks a required patch. Configure access with `--network` or pin an exact version as shown below.
 
 ```yaml
 benchmark:
@@ -31,7 +33,7 @@ You can also use `runtime: { path: ./my-codex }` or `runtime: { source: local }`
 
 For JiuwenSwarm, use `runtime.path` or `runtime.source: local` to select a checkout with the headless entry point. The Local environment uses the checkout's Python environment prepared with `uv sync`. JiuwenSwarm has no verified headless release for `runtime.version`. The `inspect` command shows the Python distribution version, such as `0.2.5b1`. Bundle compatibility uses the corresponding release version, `0.2.5`.
 
-Run `arsi-evaluator inspect experiment.yaml` to see the source, detected layout, available version, and target platform in `solverRuntime`. Then run `arsi-evaluator warmup experiment.yaml` to prepare and verify the runtime in the task environment. In Docker-backed Ray or Ray Jobs experiments, Evaluator distributes the explicitly selected host runtime snapshot.
+Run `arsi-evaluator inspect experiment.yaml` to see the source, detected layout, available version, and target platform in `solverRuntime`. Then run `arsi-evaluator warmup experiment.yaml` to prepare and verify the runtime in the task environment. In Docker-backed Ray or Ray Jobs experiments, Evaluator distributes the resolved runtime inputs.
 
 ### Build a compatible CLI
 
@@ -59,7 +61,11 @@ Each command takes an executable, literal arguments and an optional working dire
 
 Git checkouts use current tracked files and unignored additions, including changes under `src/session`. Include the lockfile, initialize submodules and remove credentials before staging. Keep results outside the source tree. Installed native CLIs selected with `source: local` use their actual installation on Local. When a dependency tree cannot be moved to Docker, provide an explicit checkout or a compatible build instead.
 
-Check `manifest.json` for `solverProvenance`. Compare `runtimeSourceContent` and `runtimeDependencyContent` separately. `runtimeContent` also covers installation and launch steps. Selected CLI builds can write `agent/solver-runtime.json` with the platform and entry checksum. Treat `limited` as single-run exploration. Arbitrary build steps and unverified local dependencies cannot be reused across Ray workers or resumed. Keep the private `.solver-runtime` directory for retries. It can contain source code.
+Check `manifest.json` for `solverProvenance`. Compare `runtimeSourceContent` and `runtimeDependencyContent` separately. `runtimeRecipeContent` identifies installation steps, launchers and probes. `runtimeContent` identifies the combined installation inputs. Native CLIs installed through the selected entry launcher also record the platform and entry checksum in `agent/solver-runtime.json`. Default installations may omit this file.
+
+`runtimeReproducibility: limited` allows one run on a single host. Ray, resume and retry are unavailable for custom `build` commands, interpreter-based custom entries and direct reuse of host installations. For distributed runs and retries, supply a portable binary or a recognized locked release package. Keep the original private `.solver-runtime` directory for retries. It can contain source code and should stay out of public reports.
+
+Pi, DSH and JiuwenSwarm support `source: local` only on Local. For DeepAgents and Hermes, supply a `path` or a supported exact version. Hermes, JiuwenSwarm and Local DeepAgents selections are currently `limited`. Docker DeepAgents uses `uv pip compile` on the submitting host to generate a hashed wheel lock for Linux/amd64 and Python 3.12. Install uv there and ensure the required wheels are accessible.
 
 ## Configure tools and web access
 
@@ -248,7 +254,7 @@ The service’s `reasoningEffort` maps to Codex’s native `model_reasoning_effo
 
 Codex still runs through `exec`. The evaluator provides a separate `web_fetch` tool through its local MCP server, so a solver can fetch a page with search disabled. Disabling fetch also removes Codex's combined native search and page-opening tool. The supplementary search tool then returns source URLs. Set `webSearch: enabled`, `webFetch: enabled`, and `mcp: disabled` together to expose the native combined tool only. The model endpoint determines whether that tool can return page bodies. With MCP disabled, enabling fetch requires explicitly enabling search as well. Enabling search while explicitly disabling fetch also fails before startup. With `tools: none`, the evaluator removes both supplementary web tools and leaves independently declared MCP servers subject to the `mcp` setting.
 
-`codex` runs Codex CLI in the task working directory on the local machine or in Docker. Evaluator installs CLI version `0.167.0` during environment preparation and authenticates with the selected model service. Save the following experiment YAML and set `CODEX_MODEL`, `CODEX_ENDPOINT`, and `CODEX_API_KEY` before running it.
+`codex` runs Codex CLI in the task working directory on the local machine or in Docker. Evaluator installs the selected CLI release during environment preparation and authenticates with the selected model service. Save the following experiment YAML and set `CODEX_MODEL`, `CODEX_ENDPOINT`, and `CODEX_API_KEY` before running it.
 
 ```yaml
 services:
@@ -279,7 +285,7 @@ An explicit service `reasoningEffort` sets the main agent’s effort through the
 
 When task networking permits fetching, Claude Code enables native WebFetch for the main agent and subagents. The launcher sets `skipWebFetchPreflight` for those attempts to skip Anthropic’s domain safety lookup. Task networks `none` and `model-api`, `webFetch: disabled`, and `tools: none` all remove WebFetch.
 
-Evaluator installs Claude Code `2.1.322` for local and Docker tasks. Save this experiment YAML and set `CLAUDE_MODEL`, `CLAUDE_ENDPOINT`, and `CLAUDE_API_KEY` before running it.
+Evaluator installs the selected Claude Code release for local and Docker tasks. Save this experiment YAML and set `CLAUDE_MODEL`, `CLAUDE_ENDPOINT`, and `CLAUDE_API_KEY` before running it.
 
 ```yaml
 services:
@@ -310,7 +316,7 @@ output:
 
 ZCode supplies search on the custom model route through a supplementary MCP server. `webSearch: enabled` conflicts with `mcp: disabled`. The native `WebFetch` tool can still run with MCP disabled.
 
-Evaluator builds ZCode CLI `0.17.1` from a pinned source archive during runtime preparation. The first run or `warmup` needs access to GitHub and the npm registry. Later runs reuse the build. Warmup requires no model credentials. See [network configuration](network.md) for mirror settings.
+Evaluator builds ZCode CLI from the resolved Git commit during runtime preparation. The first run or `warmup` needs access to GitHub and the npm registry. Later runs reuse the build. Warmup requires no model credentials. See [network configuration](network.md) for mirror settings.
 
 ```yaml
 services:
@@ -350,7 +356,7 @@ This TRAE version sends its native `model_reasoning_effort` setting over Chat Co
 
 TRAE's native WebFetch works independently of MCP. Native search needs working credentials. Setting `mcp: disabled` removes the evaluator's supplementary search service.
 
-Evaluator downloads and caches the official `traecli` version `0.214.1` on x64 Windows, WSL, and Linux Docker. The first run or `warmup` needs access to the TRAE release CDN. Warmup requires no model key. Download proxies use the [network configuration](network.md).
+Evaluator downloads and caches the selected official `traecli` release on x64 Windows, WSL, and Linux Docker. The first run or `warmup` needs access to the TRAE release CDN. Warmup requires no model key. Download proxies use the [network configuration](network.md).
 
 Set `TRAE_MODEL`, `TRAE_ENDPOINT`, and `TRAE_API_KEY` before running this experiment.
 
@@ -386,7 +392,7 @@ An explicit service `reasoningEffort` sets the main agent’s effort through the
 
 Version 2.183.0 uses a pinned patch so `skills: disabled` disables project and plugin skills. The same plugin's MCP tools remain available when `mcp` is left at its default.
 
-Evaluator installs and caches the standalone `@tencent-ai/codebuddy-code` version `2.183.0` on x64 Windows, WSL, and Linux Docker. The first `warmup` or run uses the configured npm registry. Warmup requires no model key. Set `CODEBUDDY_MODEL`, `CODEBUDDY_ENDPOINT`, and `CODEBUDDY_API_KEY` to run this example.
+Evaluator installs and caches the selected `@tencent-ai/codebuddy-code` release on x64 Windows, WSL, and Linux Docker. The first `warmup` or run uses the configured npm registry. Warmup requires no model key. Set `CODEBUDDY_MODEL`, `CODEBUDDY_ENDPOINT`, and `CODEBUDDY_API_KEY` to run this example.
 
 ```yaml
 services:
@@ -422,9 +428,9 @@ output:
 
 Evaluator verifies and applies version-specific patches to CodeBuddy 2.183.0, Kimi 2.7.0, and MiniMax 0.7.8 during installation. CodeBuddy can disable project and plugin skills. Kimi can disable skills and project MCP, and MiniMax can disable project MCP and enforce its main-agent turn limit before dispatch. Solver provenance records `capabilityPatchSha256`. The installation contains `capability-patch-receipt.json` with the upstream and patched SHA-256 of each file.
 
-Select `qwencode`, `kimicode`, `minimaxcode`, or `opencode` in `benchmark.solver.name`. Evaluator installs the pinned official CLIs in an isolated runtime and does not reuse host login state.
+Select `qwencode`, `kimicode`, `minimaxcode`, or `opencode` in `benchmark.solver.name`. Evaluator defaults to the latest official CLI releases in an isolated runtime and does not reuse host login state.
 
-| Solver | Package | Version | `solver.config.maxTurns` |
+| Solver | Package | Tested reference version | `solver.config.maxTurns` |
 | --- | --- | --- | --- |
 | `qwencode` | `@qwen-code/qwen-code` | `0.28.0` | Native `--max-session-turns` / `model.maxSessionTurns`, plus a model-request ceiling because ACP can ignore the startup limit |
 | `kimicode` | `@moonshot-ai/kimi-code` | `2.7.0` | Native `loop_control.max_steps_per_turn` |
@@ -506,7 +512,7 @@ output:
   directory: ./results/gsm8k-agentbundle
 ```
 
-Prefer an absolute `AGENT_BUNDLE_PATH`. Evaluator reads the declared harness and checks content identity before selecting an adapter; directory names are not used to guess. Local harnesses also check their pinned versions against the declared ranges; see below for remote Dify version limits. Start a new run after bundle changes.
+Prefer an absolute `AGENT_BUNDLE_PATH`. Evaluator reads the declared harness and checks content identity before selecting an adapter; directory names are not used to guess. Local harnesses also check their resolved versions against the declared ranges; see below for remote Dify version limits. Start a new run after bundle changes.
 
 | Harness declaration | Behavior |
 | --- | --- |
@@ -521,7 +527,9 @@ Some harnesses require preinstalled local runtimes or dependency installation du
 
 Specify existing installations with Solver settings such as `dshhome`, `dshprofile`, `hermeshome`, or `jiuwenswarmhome`. `jiuwenswarmTimeoutSeconds` applies only to that harness. Additional pi settings use `benchmark.solver.config.pi.settings`, unsupported by other harnesses.
 
-For Docker, DSH uses the pinned default (0.2.2-rc.1) when it satisfies the Bundle’s `harness.version`. Otherwise the Solver selects the highest compatible release from the configured npm registry. Use an explicit prerelease comparator to allow a release candidate. Local environments check the installed DSH version against the same range.
+For local DSH, the CLI can run text tasks without a separate image SDK. To run image tasks, the selected CLI must resolve both `@deepseek-ai/dsh-sdk-client` and `@deepseek-ai/dsh-llm/assistant-stream` from matching releases. Use the validated CLI version 0.2.2-rc.1. Inspect reports missing or mismatched packages without importing them. The evaluator leaves the selected installation untouched. Explicit `runtime.source: local` records the CLI and installed dependencies separately, including the optional SDK. This mode remains limited to a single local experiment.
+
+Local and Docker install the DSH npm `latest` release by default and enforce the Bundle’s `harness.version` range. The range must explicitly include prereleases to match an RC. Select `runtime: { source: local }` on Local to reuse an installed CLI.
 
 For bundles that support an output cap, Solver `maxTokens` overrides the service field. This page covers Evaluator configuration and execution; use the linked AgentBundle documentation for bundle creation, formats and installation.
 

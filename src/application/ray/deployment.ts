@@ -306,9 +306,14 @@ export class RayJobsDeployment {
       previous = parseRuntimeReference(manifest.solverRuntime) ??
         solverRuntimeReference(parseSelection({ name: original.name, config: original.config }, "solver"));
       const request = solver.config.runtime;
-      if (previous && request && typeof request === "object" && "version" in request) {
-        const prior = expectRecord(expectRecord(original.config, "solver.config").runtime, "runtime");
-        if (prior.version !== request.version || original.name !== solver.name)
+      if (!previous && request === undefined) return { portable: this.portableConfig(experiment as JsonValue), solverRuntime: undefined };
+      if (!previous && request && typeof request === "object" && "version" in request && request.version === "latest")
+        throw new ResumeError("SOURCE_CHANGED", "Missing original solver runtime archive");
+      if (previous && (request === undefined || (request && typeof request === "object" && "version" in request))) {
+        const prior = expectRecord(original.config, "solver.config").runtime;
+        const matches = request === undefined ? prior === undefined :
+          prior !== undefined && expectRecord(prior, "runtime").version === request.version;
+        if (!matches || original.name !== solver.name)
           throw new ResumeError("SOURCE_CHANGED", "Selected solver version differs from the original run");
         // Gateway admission verifies that the previous archive is still available.
         return { portable: this.portableConfig(experiment as JsonValue), solverRuntime: previous };

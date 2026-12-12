@@ -1,3 +1,4 @@
+import { latestNpm, releaseInput, wantsLatest } from "../shared/latest.js";
 import { createPiRuntimeInstallation } from "./package-runtime.js";
 import { installedDependencyDigest, recipeIdentity } from "../shared/runtime-resolver.js";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -44,6 +45,7 @@ async function identify(source: RuntimeSource | undefined, directory: string, en
 export async function inspectPiSdk(source: RuntimeSource | undefined, directory: string, env: NodeJS.ProcessEnv, environment = "local"): Promise<SolverRuntimeInspection> {
   const selection = !source ? "default" : "version" in source ? "version" : "path" in source ? "path" : "local";
   try {
+    if (wantsLatest(source)) return { harness: "pi", source: selection, kind: "managed", status: "recognized", version: "latest" };
     if (selection === "local" && environment !== "local") throw unavailable("Pi", "installed SDK is not portable; supply runtime.path or version");
     const detected = await identify(source, directory, env);
     return { harness: "pi", source: selection, ...(selection === "local" ? { reproducibility: "limited", preparation: "reuse" } as const : {}), kind: "root" in detected ? "package" : "managed", status: "recognized", version: detected.version };
@@ -55,13 +57,15 @@ export async function inspectPiSdk(source: RuntimeSource | undefined, directory:
 
 export async function piRuntimeInput(source: RuntimeSource | undefined, directory: string, signal: AbortSignal,
   network?: NetworkAccess): Promise<SolverRuntimeInput | undefined> {
-  if (!source) return;
+  if (wantsLatest(source)) {
+    const version = await latestNpm(sdk, signal, network);
+    return releaseInput("pi", version, signal, await piRuntimeInput({ version }, directory, signal, network));
+  }
   if ("source" in source) throw unavailable("Pi", "installed SDK is not portable; supply runtime.path or version");
   const selection = new PiSdkSelection(source, directory, network);
   try {
     const base = await createPiRuntimeInstallation(signal);
     const { installation } = await selection.get(base, signal);
-    if (installation === base) { await selection.dispose(); return; }
     return { entry: "runtime", dispose: () => selection.dispose(), files: installation.files
       .filter(file => ["package.json", "package-lock.json"].includes(file.target) || file.target.startsWith("pi-sdk/"))
       .map(file => ({ ...file, target: "runtime/" + file.target })) };
@@ -118,7 +122,7 @@ export class PiSdkSelection {
   private async prepare(base: RuntimeInstallation, signal: AbortSignal) {
     const selected = await identify(this.frozen && !("version" in this.source)
       ? { path: join(this.frozen, "pi-sdk") } : this.source, this.configDirectory, process.env);
-    const selection = "source" in this.source ? "local" : "path" in this.source ? "path" : "version";
+    const selection = "source" in this.source ? "local" : "path" in this.source ? "path" : this.source.requested ?? "version";
     const current = base.files.find(file => file.target === "package.json");
     if (!current) throw unavailable("Pi", "runtime package manifest is missing");
     const manifest = JSON.parse(await readFile(current.source, "utf8"));
@@ -166,7 +170,7 @@ export class PiSdkSelection {
     if (this.frozen) {
       for (const target of ["package.json", "package-lock.json"])
         await writeFile(join(stage, target), await readFile(join(this.frozen, target), { signal }));
-    } else await runRuntimeCommand({ executable: "npm", args: ["install", "--package-lock-only", ...flags] }, stage, signal, this.network);
+    } else await runRuntimeCommand({ executable: "npm", args: ["install", "--package-lock-only", ...flags] }, stage, signal, this.network, "host");
     const { localRoot: _localRoot, ...portable } = base;
     const installation: RuntimeInstallation = {
       ...portable,

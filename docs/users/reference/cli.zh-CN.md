@@ -19,7 +19,7 @@
 | `arsi-evaluator benchmark list` | 列出已注册 Benchmark 的版本、默认版本和场景。用 `--json` 输出结构化数据。 | `--json`, `--patch <path>` |
 | `arsi-evaluator benchmark info <name>` | 查看指定 Benchmark 的详情及各版本解析后的设置。 | `--patch <path>` |
 | `arsi-evaluator init --benchmark <name> --output <yaml>` | 从指定 Benchmark 的默认配置生成实验 YAML。目标文件已存在时保留原文件。 | `--patch <path>` |
-| `arsi-evaluator inspect <yaml>` | 显示解析后的实验配置、网络设置和 `solverRuntime`。无法识别所选来源时输出诊断并返回 `2`。该命令离线识别，不执行安装或构建。 | `--patch <path>`, `--network <yaml>` |
+| `arsi-evaluator inspect <yaml>` | 显示解析后的实验配置、网络设置和 `solverRuntime`。无法识别所选来源时输出诊断并返回 `2`。默认离线显示 `latest`，预热和新实验各自查询实际版本。 | `--patch <path>`, `--network <yaml>` |
 
 ## 准备环境与清理镜像
 

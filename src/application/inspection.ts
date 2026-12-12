@@ -31,7 +31,7 @@ async function inspectRuntime(registry: Awaited<ReturnType<typeof openPluginRegi
   }
   if (runtime.status === "recognized" && runtime.harness && runtime.kind !== "remote") {
     const platform = context.experiment.environment;
-    runtime.validation = { layout: "passed", toolPolicy: "passed", protocol: "pending",
+    runtime.validation = { layout: "passed", toolPolicy: runtime.version === "latest" ? "pending" : "passed", protocol: "pending",
       platform: platform.name === "docker" && !platform.config.platform ? "pending" : "passed" };
   }
   return runtime;

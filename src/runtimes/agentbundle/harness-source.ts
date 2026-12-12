@@ -1,3 +1,5 @@
+import { rcompare, valid } from "semver";
+import { githubRelease, latestNpm, releaseInput, wantsLatest } from "../shared/latest.js";
 import { freezeDeepagents } from "../deepagents/lock.js";
 import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -9,10 +11,10 @@ import type { SolverRuntimeInput } from "../../core/contracts/config-transport.j
 import type { SolverRuntimeInspection } from "../../core/contracts/experiment-commands.js";
 import type { NetworkAccess } from "../../core/contracts/network.js";
 import { copyRuntimeInventory, runtimeInventory, runRuntimeCommand, runtimeSourceIdentity } from "../../infrastructure/runtime-installation/install.js";
-import { DEEPAGENTS_VERSION, deepagentsDockerRuntimeInstallation, deepagentsRuntimeInstallation } from "../deepagents/runtime.js";
+import { deepagentsDockerRuntimeInstallation, deepagentsRuntimeInstallation } from "../deepagents/runtime.js";
 import { localDshMedia, selectLocalDsh } from "../dsh/local-runtime.js";
 import { DSH_VERSION, dshRuntimeInstallation, describeDshBundleRuntime } from "../dsh/runtime.js";
-import { HERMES_VERSION, hermesRuntimeInstallation, resolveHermesRelease } from "../hermes/runtime.js";
+import { hermesRuntimeInstallation, resolveHermesRelease } from "../hermes/runtime.js";
 import { JIUWENSWARM_DOCKER_SOURCE_TARGET, JIUWENSWARM_LOCAL_SOURCE_TARGET, JIUWENSWARM_VERSION, jiuwenswarmCheckoutFiles, jiuwenswarmCheckoutVersion, jiuwenswarmDependencyWheels, jiuwenswarmDistributionProbe, jiuwenswarmDockerRuntimeInstallation, jiuwenswarmProcessCliProbe, jiuwenswarmRuntimeInstallation, resolveJiuwenswarmCommand, resolveJiuwenswarmPython } from "../jiuwenswarm/runtime.js";
 import { inspectPiSdk, piRuntimeInput } from "../pi/sdk-source.js";
 import { PI_VERSION } from "../pi/agentbundle-runtime.js";
@@ -20,9 +22,6 @@ import { recipeIdentity } from "../shared/runtime-resolver.js";
 import { exactNpmVersion, fileInfo, packageRoot, pathEntries, readPackage, runtimeSourceFiles, unavailable, type RuntimeSource } from "../shared/runtime-source.js";
 import type { SolverToolPolicy } from "../../core/validation/solver-tool-policy.js";
 import { assertHarnessVersionCompatible, verifyBundleCandidate } from "./sdk.js";
-
-const versions: Record<string, string> = { dsh: DSH_VERSION, deepagents: DEEPAGENTS_VERSION, hermes: HERMES_VERSION,
-  jiuwenswarm: JIUWENSWARM_VERSION, pi: PI_VERSION };
 
 type Candidate = { kind: "checkout" | "package"; version: string; path: string };
 
@@ -159,18 +158,52 @@ async function dshWorkspaceSdkBase(files: RuntimeInstallation["files"]): Promise
   return sdk;
 }
 
+async function latestDeepagents(signal: AbortSignal, network?: NetworkAccess) {
+  const index = network?.settings.sources.python.index ?? "https://pypi.org/simple";
+  const response = await (network?.fetch ?? fetch)(index.replace(/\/+$/u, "") + "/deepagents/", {
+    headers: { accept: "text/html", "cache-control": "no-cache" },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  });
+  if (!response.ok) throw unavailable("deepagents", "latest release lookup failed with HTTP " + response.status);
+  const versions = Array.from((await response.text()).matchAll(/<a\s+([^>]*)>deepagents-(\d+\.\d+\.\d+)-[^<]+\.whl<\/a>/giu))
+    .flatMap(([, attributes, version]) => version && valid(version) && !/data-yanked/iu.test(attributes ?? "") ? [version] : []);
+  const latest = versions.sort(rcompare)[0];
+  if (!latest) throw unavailable("deepagents", "no stable release in the configured Python index");
+  return latest;
+}
+
 export async function bundleRuntimeInput(bundle: string, source: RuntimeSource | undefined, directory: string,
   signal: AbortSignal, network?: NetworkAccess, environment?: string): Promise<SolverRuntimeInput | undefined> {
-  if (!source) return undefined;
   const { harness } = await verifyBundleCandidate(resolve(directory, bundle));
-  if (harness.name === "pi") return piRuntimeInput(source, directory, signal, network);
+  const name = harness.name;
+  if (name === "pi") {
+    assertHarnessVersionCompatible(PI_VERSION, harness.versionRange);
+    return piRuntimeInput(source, directory, signal, network);
+  }
+  if (wantsLatest(source)) {
+    if (!source && (name === "dify" || name === "jiuwenswarm")) return;
+    let version: string;
+    if (name === "dsh") version = await latestNpm("@deepseek-ai/dsh", signal, network);
+    else if (name === "deepagents") version = await latestDeepagents(signal, network);
+    else if (name === "hermes") version = (await githubRelease("NousResearch/hermes-agent", signal, network)).replace(/^v/u, "");
+    else throw unavailable(name, "no managed latest release available");
+    assertHarnessVersionCompatible(version, harness.versionRange);
+    const input = await bundleRuntimeInput(bundle, { version }, directory, signal, network, environment);
+    return name === "hermes" ? input : releaseInput(name, version, signal, input);
+  }
   if ("version" in source) {
     if (harness.name === "deepagents" && environment === "docker") {
       validateVersion("deepagents", source.version);
       assertHarnessVersionCompatible(source.version, harness.versionRange);
       return freezeDeepagents(resolve(directory, bundle), source.version, undefined, signal, network);
     }
-    if (harness.name !== "dsh" || source.version === DSH_VERSION) return;
+    if (name === "hermes") {
+      validateVersion(name, source.version);
+      assertHarnessVersionCompatible(source.version, harness.versionRange);
+      const commit = await resolveHermesRelease(source.version, signal, network);
+      return releaseInput(name, source.version, signal, undefined, { "hermes-commit.json": commit });
+    }
+    if (name !== "dsh") return;
     validateVersion("dsh", source.version);
     const runtime = await describeDshBundleRuntime("docker", signal, harness.versionRange, undefined, network, source.version);
     return { entry: "runtime", files: runtime.installation.files
@@ -219,8 +252,8 @@ export async function inspectBundleHarness(bundle: string, source: RuntimeSource
     signal.throwIfAborted();
     const { harness } = await verifyBundleCandidate(bundle);
     name = harness.name;
-    const limited = selection === "local" || (source && (["hermes", "jiuwenswarm"].includes(name) ||
-      (name === "deepagents" && environment === "local")));
+    const limited = selection === "local" || name === "hermes" || (name === "jiuwenswarm" && source !== undefined) ||
+      (name === "deepagents" && environment === "local");
     const details = limited ? { reproducibility: "limited" as const } : {};
     if (environment === "docker" && selection === "local")
       throw unavailable(name, "cannot migrate installed dependencies; select runtime.path to build for Docker");
@@ -228,39 +261,31 @@ export async function inspectBundleHarness(bundle: string, source: RuntimeSource
       throw unavailable(name, "this adapter requires a managed Python environment; use runtime.path for an explicit build");
     if (name === "hermes" && Object.keys(policy).some(key => key !== "webSearch" || policy.webSearch !== "enabled"))
       throw unavailable(name, "Hermes cannot enforce the requested tool restrictions");
-    if (name === "dsh" && Object.keys(policy).length && source && (!("version" in source) || source.version !== DSH_VERSION))
+    if (name === "dsh" && Object.keys(policy).length && !wantsLatest(source) && (!("version" in source) || source.version !== DSH_VERSION))
       throw unavailable(name, "tool policy requires the validated DSH release " + DSH_VERSION);
     if (name === "pi") {
       assertHarnessVersionCompatible(PI_VERSION, harness.versionRange);
-      return inspectPiSdk(source, directory, env);
+      return inspectPiSdk(source, directory, env, environment);
     }
     if (name === "dify") {
       if (source) throw unavailable(name, "configure the remote workflow through agentbundle.dify");
       return { harness: name, source: "default", kind: "remote", status: "recognized" };
     }
-    if (source === undefined && name !== "dsh") {
-      const version = versions[name];
-      if (version === undefined) throw unavailable(name, "unsupported Bundle Harness");
-      assertHarnessVersionCompatible(version, harness.versionRange);
-      return { harness: name, source: "default", kind: "managed", version, status: "recognized" };
+    if (wantsLatest(source) && name !== "jiuwenswarm")
+      return { ...details, harness: name, source: selection, kind: "managed", version: "latest", status: "recognized" };
+    if (!source) {
+      assertHarnessVersionCompatible(JIUWENSWARM_VERSION, harness.versionRange);
+      return { harness: name, source: selection, kind: "managed", version: JIUWENSWARM_VERSION, status: "recognized" };
     }
-    if (source === undefined && environment === "docker") {
-      const pinned = (() => {
-        try { assertHarnessVersionCompatible(DSH_VERSION, harness.versionRange); return DSH_VERSION; }
-        catch { return undefined; }
-      })();
-      return { harness: name, source: "default", kind: "managed", status: "recognized",
-        ...(pinned ? { version: pinned } : { diagnostic: "A release matching the Bundle range will be selected during preparation" }) };
-    }
-    if (source && "version" in source) {
+    if ("version" in source) {
       validateVersion(name, source.version);
       assertHarnessVersionCompatible(source.version, harness.versionRange);
       return { ...details, harness: name, source: selection, kind: "managed", version: source.version, status: "recognized" };
     }
-    const found = await discoverBundleHarness(name, source ?? { source: "local" }, directory, env);
+    const found = await discoverBundleHarness(name, source, directory, env);
     const version = candidateVersion(name, found.version);
     assertHarnessVersionCompatible(version.compatibility, harness.versionRange);
-    const diagnostic = name === "dsh" && (source === undefined || "source" in source)
+    const diagnostic = name === "dsh" && "source" in source
       ? (await localDshMedia((await selectLocalDsh(env)).entry, version.compatibility)).diagnostic : undefined;
     return { ...details, ...(diagnostic ? { diagnostic } : {}), harness: name, source: selection, kind: found.kind, version: version.distribution ?? version.compatibility, status: "recognized" };
   } catch (error) {
@@ -369,7 +394,9 @@ export class BundleHarnessSelection {
       }
       case "hermes": {
         if (candidate) sourceFiles = await runtimeSourceFiles(candidate.path, "hermes-agent", signal);
-        const commit = candidate ? undefined : await resolveHermesRelease(version, signal, this.network);
+        const commit = candidate ? undefined : this.frozen
+          ? String(JSON.parse(await readFile(join(this.frozen, "hermes-commit.json"), { encoding: "utf8", signal })))
+          : await resolveHermesRelease(version, signal, this.network);
         if (commit) {
           const pin = join(stage, "hermes-commit");
           await writeFile(pin, commit);

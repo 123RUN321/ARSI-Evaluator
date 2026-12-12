@@ -23,7 +23,7 @@ export async function resolveHermesRelease(version: string, signal: AbortSignal,
   const tag = "refs/tags/v" + version;
   const env = runtimeProcessEnvironment({ GIT_TERMINAL_PROMPT: "0" });
   const { stdout } = await promisify(execFile)("git", ["ls-remote", "--exit-code", network?.sourceUrl(repo) ?? repo, tag, tag + "^{}"],
-    { signal, env: network?.environment("runtime", env) ?? env, windowsHide: true });
+    { signal, env: network?.environment("host", env) ?? env, windowsHide: true });
   const refs = new Map(stdout.trim().split("\n").map(line => {
     const [commit, name] = line.trim().split("\t");
     return [name, commit] as const;
