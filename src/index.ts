@@ -38,6 +38,7 @@ export type { assertServiceBindings, solverBinding } from "./core/policies/servi
 export type { LoadedConfig } from "./config/loaded.js";
 export { loadConfig } from "./application/config.js";
 export { resolveConfig, parseUserConfig, type UserConfig } from "./config/public-experiment.js";
+export type { GatewayInput } from "./config/model-gateway.js";
 export type { ConfigOrigins, ConfigResolution } from "./config/resolve.js";
 export type { ServiceInput, BenchmarkSelection, PluginSelection, EnvironmentInput, SchedulerInput } from "./config/user-schema.js";
 export { readProfileDirectory } from "./infrastructure/profiles/read.js";

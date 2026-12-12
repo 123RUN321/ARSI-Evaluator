@@ -1,5 +1,6 @@
 import { registerGatewayRun } from "../../infrastructure/filesystem/run-index.js";
 import { validateNetworkSnapshot } from "../../config/network-schema.js";
+import { LOCAL_MAGPIE_AUTH, MAGPIE_APP_ID } from "../../config/model-gateway.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -244,7 +245,8 @@ export class RayJobsDeployment {
     for (const [name, binding] of Object.entries(this.runtime.services)) {
       const service = expectRecord(savedServices[name], `services.${name}`);
       delete service.apiKeyEnv;
-      service.apiKey = binding.auth.reference ? `\${${binding.auth.reference}}` : "[runtime-provided]";
+      service.apiKey = binding.auth.reference ? `\${${binding.auth.reference}}`
+        : binding.auth.value === MAGPIE_APP_ID ? LOCAL_MAGPIE_AUTH : "[runtime-provided]";
     }
     const retryConfig = join(this.receiptsDirectory(outputRoot), `${id}-retry.yaml`);
     await writeFile(retryConfig, JSON.stringify(saved), { mode: 0o600, flag: "wx" });

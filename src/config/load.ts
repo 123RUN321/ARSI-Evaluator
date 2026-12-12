@@ -1,4 +1,5 @@
 import { validateExperiment } from "./experiment-mode.js";
+import { gatewayUrl, LOCAL_MAGPIE_AUTH, MAGPIE_APP_ID } from "./model-gateway.js";
 import { loadNetworkConfig } from "./network.js";
 import { storedNetworkTemplate, restoreNetworkTemplate } from "./network-schema.js";
 import { readFile } from "node:fs/promises";
@@ -127,6 +128,17 @@ function resolveServiceAuth(
   if (model.apiKey !== undefined && model.apiKeyEnv !== undefined) {
     throw new TypeError(`${path}.apiKey and ${path}.apiKeyEnv cannot be used together`);
   }
+  if (model.apiKey === LOCAL_MAGPIE_AUTH) {
+    const parsed = parseModel(expandVariables(model, env, path) as Record<string, unknown>);
+    // Recheck after CLI overrides and when reloading a saved experiment.
+    const endpoint = expectNonEmptyString(parsed.endpoint, `${path}.endpoint`);
+    const origin = gatewayUrl(endpoint.replace(/\/v1\/?$/u, ""), `${path}.endpoint`, true);
+    const expected = parsed.api === "anthropic-messages" ? origin : origin + "/v1";
+    if (endpoint.replace(/\/$/u, "") !== expected) {
+      throw new TypeError(`${path}.endpoint must use ${expected} for ${parsed.api}`);
+    }
+    return { model: parsed, auth: { value: MAGPIE_APP_ID, reference: null }, reference: LOCAL_MAGPIE_AUTH };
+  }
   const sourceReference = authReference(model);
   const referenced = typeof model.apiKey === "string" ? /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u.exec(model.apiKey)?.[1] : undefined;
   if (!required && referenced !== undefined && env[referenced] === undefined) {
@@ -190,6 +202,10 @@ export async function readConfig(
     if (target.inline) origins.target = "inline target";
     if (target.name) origins.target = `target ${target.name} in ${target.path}`;
     const loaded = loadResolvedConfig(normalized, absolutePath, overrides, env, options, origins, registry);
+    if (user.gateways) {
+      loaded.serviceGateways = Object.fromEntries(Object.entries(user.services).flatMap(([name, service]) =>
+        service.gateway === undefined ? [] : [[name, service.gateway]]));
+    }
     if (target.inline || source.mode === "operator") {
       const document = { ...source, output: loaded.experiment.output, ...(target.inline ? { target: structuredClone(target.inline) } : {}) };
       if (document.target && loaded.experiment.solver.service) {

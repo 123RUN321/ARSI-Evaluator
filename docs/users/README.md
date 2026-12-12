@@ -27,6 +27,7 @@ Install and complete one scenario before exploring common operations. `benchmark
 | Goal | Guide |
 | --- | --- |
 | YAML, profiles, defaults, and environment variables | [Configuration](config.md) |
+| Shared model gateways and direct services | [Magpie setup](gateways.md) |
 | Models, judges, SimpleAgent, AgentBundle, and Dify | [Solvers and model services](solvers.md) |
 | Task selection, resume, reports, trajectories, and full DSH tool output | [Daily operations](usage.md) |
 | Inspect attempt trajectories, performance metrics, and feedback in the browser | [Tracer](tracer.md) |

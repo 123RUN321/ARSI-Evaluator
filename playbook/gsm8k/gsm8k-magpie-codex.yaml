@@ -1,0 +1,18 @@
+gateways:
+  magpie:
+    type: magpie
+
+services:
+  default:
+    gateway: magpie
+    model: ${MAGPIE_MODEL}
+
+benchmark:
+  name: gsm8k
+  solver:
+    name: codex
+
+environment: local
+
+run:
+  maxTasks: 1

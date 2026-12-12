@@ -15,6 +15,7 @@
 | `mode` | harness, infer-engine, operator | 可选，默认 harness | 选择按题、推理引擎或本地算子测评。 |
 | `hardware` | 枚举 | 可选，框架默认 `npu` | 取 `npu` 或 `gpu`，作用于整个实验。实际支持范围由组件决定。 |
 | `target` | string / object | infer-engine | 命名 target 或内联的 service、load 配置。只制数和校验可仅写 load。 |
+| `gateways` | mapping | 仅 harness 可选 | [共享模型网关](../gateways.zh-CN.md)，服务通过名称引用。 |
 | `services` | mapping | harness | 按服务名配置模型地址与认证。 |
 | `benchmark` | 字符串或对象 | 必填 | Benchmark 名，或包含版本、场景和组件选择的对象。 |
 | `environment` | 字符串或对象 | 可选，框架默认 `docker` | 选择任务执行环境。 |
@@ -32,9 +33,13 @@
 | --- | --- | --- | --- |
 | `services.<name>` | 对象 | 每个声明的服务必填 | 服务名可含字母、数字、下划线和连字符，首字符为字母或下划线。 |
 | `services.<name>.model` | 非空字符串 | 必填 | 发送给服务的模型标识。 |
-| `services.<name>.base_url` | 非空字符串 | 必填 | 模型请求的基础地址，须符合所选协议。 |
-| `services.<name>.api_key` | 环境变量引用字符串 | 绑定服务执行时需要，可由支持的 CLI 选项提供 | YAML 使用完整引用，如 `${MODEL_API_KEY}`。CLI 凭证覆盖只作用于 Solver 服务。`inspect` 允许缺少凭证。 |
-| `services.<name>.api` | 枚举 | 可选，默认 `openai-completions` | 取 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`。适配器支持范围各不相同。 |
+| `gateways.<name>.type` | 枚举 | 声明网关时必填 | `magpie`。 |
+| `gateways.<name>.url` | 字符串 | 默认 `http://127.0.0.1:3425` | 网关根地址，不含 API 路径。 |
+| `gateways.<name>.api_key` | 环境变量引用 | 非回环地址必填 | 如 `${MAGPIE_KEY}`。 |
+| `services.<name>.gateway` | 字符串 | 可选 | 引用网关，与服务的 `base_url`、`api_key`、`provider` 互斥。 |
+| `services.<name>.base_url` | 非空字符串 | 直连必填 | 模型请求的基础地址，须符合所选协议。 |
+| `services.<name>.api_key` | 环境变量引用字符串 | 直连服务执行时需要，可由支持的 CLI 选项提供 | YAML 使用完整引用，如 `${MODEL_API_KEY}`。CLI 凭证覆盖只作用于 Solver 服务。`inspect` 允许缺少凭证。 |
+| `services.<name>.api` | 枚举 | 可选，直连默认 `openai-completions`，网关按 Solver 选择 | 取 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`。适配器支持范围各不相同。 |
 | `services.<name>.provider` | 枚举 | 可选，默认未设置 | 取 `amazon-bedrock`、`anthropic`、`azure-openai`、`deepseek`、`google`、`groq`、`mistral`、`openai` 或 `xai`。 |
 | `services.<name>.maxTokens` | 正整数 | 可选，默认未设置 | 支持该字段的适配器用它限制输出 token。省略时由适配器或服务决定。 |
 | `services.<name>.contextWindow` | 正整数 | 可选，默认未设置 | 支持该字段的适配器使用的模型上下文窗口，单位为 token。 |

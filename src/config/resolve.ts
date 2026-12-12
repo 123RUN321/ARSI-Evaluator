@@ -1,4 +1,5 @@
 import { validateBenchmarkMode } from "./experiment-mode.js";
+import { gatewayService } from "./model-gateway.js";
 import { basename, extname, join } from "node:path";
 import { DEFAULT_TASK_TIMEOUT_SECONDS } from "../core/policies/timeouts.js";
 import { fileURLToPath } from "node:url";
@@ -78,13 +79,24 @@ export function applyOverrides(services: Record<string, unknown>, serviceName: s
   if (overrides.apiKeyEnv !== undefined) { model.apiKeyEnv = overrides.apiKeyEnv; delete model.apiKey; }
 }
 
-function servicesInput(services: UserConfig["services"]): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(services).map(([name, model]) => {
+function servicesInput(user: UserConfig, selected: string | undefined, solver: string | undefined, origins: ConfigOrigins): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(user.services).map(([name, model]) => {
     if (model.api_key !== undefined && (typeof model.api_key !== "string" || !/^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u.test(model.api_key)))
       throw new TypeError(`services.${name}.api_key must reference an environment variable as \${NAME}`);
-    return [name, { name: expectNonEmptyString(model.model, `services.${name}.model`),
-      endpoint: expectNonEmptyString(model.base_url, `services.${name}.base_url`), api: model.api ?? "openai-completions",
-      ...(model.api_key === undefined ? {} : { apiKey: model.api_key }),
+    const path = `services.${name}`;
+    let binding;
+    if (model.gateway !== undefined) {
+      const gateway = user.gateways?.[model.gateway];
+      if (!gateway) throw new TypeError(`${path}.gateway references unknown gateway ${model.gateway}`);
+      binding = gatewayService(gateway, path, name === selected ? solver : undefined, model.api);
+      origins[`${path}.endpoint`] = `gateways.${model.gateway}`;
+      origins[`${path}.apiKey`] = `gateways.${model.gateway}`;
+      if (model.api === undefined) origins[`${path}.api`] = name === selected ? `solver ${solver}` : "gateway default";
+    } else {
+      binding = { endpoint: model.base_url, api: model.api ?? "openai-completions",
+        ...(model.api_key === undefined ? {} : { apiKey: model.api_key }) };
+    }
+    return [name, { name: model.model, ...binding,
       ...Object.fromEntries((["provider", "reasoningEffort", "maxTokens", "contextWindow", "retry", "inputModalities"] as const).filter(key => model[key] !== undefined).map(key => [key, model[key]])) }];
   }));
 }
@@ -159,14 +171,21 @@ export function resolveInput(configPath: string, input: UserConfig, profiles: Re
   const { solver: rawSolver, verifier: rawVerifier, ...pluginBenchmark } = resolvedBenchmark;
   if (evaluationScenario !== undefined) pluginBenchmark.evaluationScenario = evaluationScenario;
   const solver = normalizeSelection(rawSolver, "benchmark.solver", [], true);
-  const services = servicesInput(user.services);
-  const service = solver.service ?? (Object.keys(services).length ? defaultService(services) : undefined);
+  const service = solver.service ?? (Object.keys(user.services).length ? defaultService(user.services) : undefined);
+  const services = servicesInput(user, service, solver.name, origins);
+  delete source.gateways;
   if (service !== undefined && !Object.hasOwn(services, service)) throw new TypeError(`solver.service references unknown service ${service}`);
   if (solver.service === undefined) origins["solver.service"] = "framework default";
   let verifier: Record<string, unknown> | undefined;
   if (rawVerifier !== undefined) {
     verifier = { ...normalizeSelection(rawVerifier, "benchmark.verifier", [], true) };
     if (verifier.service === "$default") verifier.service = defaultService(services);
+    // A Python verifier receives only a base URL, with no protocol negotiation.
+    if (service && verifier.service === service && verifier.name === "harbor-python" &&
+        user.services[service]?.gateway && user.services[service]?.api === undefined &&
+        expectRecord(services[service], "solver service").api !== "openai-completions") {
+      throw new TypeError(`services.${service} is shared by ${solver.name} and harbor-python. Use separate services on the same gateway for incompatible protocols or set api explicitly if both support it`);
+    }
   }
   const rawMetrics = source.metrics;
   if (!Array.isArray(rawMetrics) || !rawMetrics.length) throw new TypeError("metrics must be a non-empty selection array");

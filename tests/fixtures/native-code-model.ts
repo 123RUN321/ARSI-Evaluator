@@ -5,6 +5,7 @@ export type CapturedCodeRequest = { model: string; tools?: Tool[]; messages?: un
 
 export async function nativeCodeModel(mode: "answer" | "read" | "loop" | "discover-fetch" | "fetch" = "answer", hostname = "127.0.0.1", filePath = "input.txt") {
   const requests: CapturedCodeRequest[] = [];
+  const routes: { pathname: string; credential: string | undefined }[] = [];
   const server = createServer(async (request, response) => {
     if (mode === "fetch" && request.method === "GET" && request.url === "/fixture-page") {
       response.setHeader("content-type", "text/html");
@@ -17,6 +18,8 @@ export async function nativeCodeModel(mode: "answer" | "read" | "loop" | "discov
     const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
     if (pathname.endsWith("/count_tokens")) { response.setHeader("content-type", "application/json"); response.end('{"input_tokens":123}'); return; }
     requests.push(body);
+    const key = request.headers["x-api-key"];
+    routes.push({ pathname, credential: typeof key === "string" ? key : request.headers.authorization });
     const tools = body.tools ?? [];
     const read = tools.find(tool => /^(?:read|Read|read_file)$/u.test(tool.function?.name ?? tool.name ?? ""));
     const history = JSON.stringify(body.messages ?? body.input);
@@ -77,6 +80,6 @@ export async function nativeCodeModel(mode: "answer" | "read" | "loop" | "discov
   await new Promise<void>(resolve => server.listen(0, hostname, resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw Error("Missing mock server address");
-  return { requests, endpoint: `http://127.0.0.1:${address.port}/v1`,
+  return { requests, routes, endpoint: `http://127.0.0.1:${address.port}/v1`,
     close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }) };
 }

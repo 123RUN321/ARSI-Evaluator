@@ -4,6 +4,8 @@
 
 For field paths, types, defaults, and plugin-specific options, see the [experiment YAML field reference](reference/experiment-yaml.md).
 
+Harness experiments can declare shared gateways under `gateways` and reference them with `services.<name>.gateway`. The solver determines the default gateway protocol. See [Magpie setup and examples](gateways.md) for mixing gateway services with direct API keys.
+
 Experiment YAML can declare only model services and a benchmark; plugin profiles fill remaining fields:
 
 ```yaml
@@ -140,7 +142,7 @@ output:
   directory: ./results/my-experiment
 ```
 
-Combine these fragments with services. Solver defaults to simpleagent; AgentBundle is a Solver plugin requiring a prepared bundle path. Service selection prefers services.default, then the sole service; otherwise set solver.service. Model API defaults to openai-completions; harness/services manage budgets.
+Combine these fragments with services. The default solver is simpleagent. AgentBundle requires a prepared bundle path. Service selection prefers services.default, then the sole service. Otherwise set solver.service. Direct services default to openai-completions. Gateway services use the solver’s default protocol. The harness and services manage budgets.
 
 ### Whole-Task and Phase Timeouts
 
