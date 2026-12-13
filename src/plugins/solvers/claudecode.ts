@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join, posix } from "node:path";
 import type { EnvironmentSession, RuntimeRequirement } from "../../core/contracts/environment.js";
-import type { ServiceBinding } from "../../core/contracts/plugin.js";
+import { authenticationEvidence, subscription, type HarnessBinding } from "../../runtimes/shared/subscription.js";
 import type { SolveResult } from "../../core/contracts/result.js";
 import type { AttemptContext, Solver, SolverProvenance } from "../../core/contracts/solver.js";
 import type { PublicTask } from "../../core/contracts/task.js";
@@ -34,11 +34,11 @@ export class ClaudeCodeSolver implements Solver {
   readonly inputModalities = ["text", "image", "pdf"] as const;
   private readonly endpoint: string;
 
-  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy & Pick<AgentLimits, "maxTurns"> = {},
+  constructor(private readonly binding: HarnessBinding, private readonly policy: SolverToolPolicy & Pick<AgentLimits, "maxTurns"> = {},
     private readonly provider?: NativeRuntimeProvider) {
     const { model } = binding;
-    if (model.api !== "anthropic-messages") throw new TypeError("claudecode requires api: anthropic-messages on its selected service");
-    this.endpoint = messagesEndpoint(model.endpoint);
+    if (!("native" in binding) && (model.api !== "anthropic-messages")) throw new TypeError("claudecode requires api: anthropic-messages on its selected service");
+    this.endpoint = "native" in binding ? "" : messagesEndpoint(model.endpoint);
     if (model.retry !== undefined) throw new TypeError("claudecode does not support services.*.retry");
     if (model.contextWindow !== undefined && (model.contextWindow < 100_000 || model.contextWindow > 1_000_000)) {
       throw new TypeError("claudecode contextWindow must be between 100000 and 1000000 tokens");
@@ -55,7 +55,7 @@ export class ClaudeCodeSolver implements Solver {
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
     signal.throwIfAborted();
     const { maxTurns, ...tools } = this.policy;
-    return { ...toolPolicyProvenance(tools, "claudecode-native"),
+    return { ...authenticationEvidence(this.binding), ...toolPolicyProvenance(tools, "claudecode-native"),
       ...(this.provider ? await this.provider.provenance(signal) : { claudeCodeVersion: CLAUDE_CODE_VERSION }),
       ...(maxTurns === undefined ? {} : { maxTurns: String(maxTurns) }) };
   }
@@ -65,7 +65,7 @@ export class ClaudeCodeSolver implements Solver {
     const { signal } = context;
     signal.throwIfAborted();
     const { model, auth } = this.binding;
-    if (!auth.value.trim() || /[\r\n\0]/u.test(auth.value)) {
+    if (auth && (!auth.value.trim() || /[\r\n\0]/u.test(auth.value))) {
       throw new EvaluatorError("MODEL_AUTH_FAILED", "claudecode requires a non-empty, single-line API key on its selected service");
     }
     requireInputModalities(input, model.inputModalities ?? ["text"]);
@@ -90,6 +90,7 @@ export class ClaudeCodeSolver implements Solver {
     ];
     const gitBash = local && process.platform === "win32" ? process.env.CLAUDE_CODE_GIT_BASH_PATH : undefined;
     const media = await loadAttachments(input, session, context);
+    const login = await subscription(this.binding, session, home, context.signal);
     try {
       const handle = await session.start({
         executable: local ? process.execPath : "node",
@@ -107,12 +108,13 @@ export class ClaudeCodeSolver implements Solver {
           fetchNetwork: typeof session.solveNetwork === "object"
             ? { allowedHosts: normalizeAllowedHosts(session.solveNetwork.allowedHosts) } : session.solveNetwork ?? "bridge",
           docker: record(session.metadata)?.kind === "docker",
-          apiKey: auth.value, prompt: input.prompt, api: model.api, baseUrl, model: model.name,
+          native: login?.input, apiKey: auth?.value, prompt: input.prompt, api: model.api, baseUrl, model: model.name,
           maxTokens: model.maxTokens, contextWindow: model.contextWindow, reasoningEffort: model.reasoningEffort, media }), "utf8"),
       }, signal);
-      return await consumeClaudeCode(handle, { ...context, modelName: model.name, prompt: input.prompt }, auth.value, requiredWebTools);
+      return await consumeClaudeCode(handle, { ...context, modelName: model.name, prompt: input.prompt }, login?.secrets ?? [auth?.value ?? ""], requiredWebTools);
     } finally {
-      if (local) await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {
+      if (login) await login.dispose();
+      else if (local) await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {
         context.warning?.({ code: "CLEANUP_FAILED", message: "Could not remove the temporary Claude Code state directory" });
       });
     }

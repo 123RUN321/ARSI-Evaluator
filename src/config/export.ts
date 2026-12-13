@@ -26,7 +26,7 @@ export function exportConfig(config: LoadedConfig): JsonValue {
         ...(!local && typeof reference === "string" ? { api_key: reference } : {}) };
     }
     return [name, {
-      model: model.name, ...(gateway ? { gateway } : { base_url: model.endpoint ?? "" }),
+      model: model.name, ...(model.nativeAuth ? { auth: model.nativeAuth } : gateway ? { gateway } : { base_url: model.endpoint ?? "" }),
       ...(model.provider === null ? {} : { provider: model.provider }),
       ...(model.api === null ? {} : { api: model.api }),
       ...(gateway || reference === undefined ? {} : { api_key: reference === "[runtime-provided]" ? "${EVALUATOR_API_KEY}" : reference }),

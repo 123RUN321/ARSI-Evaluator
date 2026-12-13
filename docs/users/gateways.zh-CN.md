@@ -1,5 +1,7 @@
 # 通过 Magpie 使用模型服务
 
+如果只想让官方 Harness 使用自己的订阅，可选择[原生订阅登录](native-auth.zh-CN.md)，无需接入 Magpie。
+
 > [English](gateways.md) | 中文
 
 本指南中的网关由第三方工具 [Magpie](https://usemagpie.ai/docs/integrate) 提供，负责订阅登录、账户选择和请求转发。Evaluator 只调用配置的模型端点。同一实验可让多个服务共用网关，也可同时[直连模型 API](config.zh-CN.md)。

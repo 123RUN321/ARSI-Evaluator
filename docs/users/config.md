@@ -1,5 +1,7 @@
 # Progressive Experiment Configuration
 
+With `services.<name>.auth: native`, the solver uses the official login. Omit `base_url`, `api_key`, `api`, `provider` and `gateway`. See [Native subscription login](native-auth.md).
+
 > English | [中文](./config.zh-CN.md)
 
 For field paths, types, defaults, and plugin-specific options, see the [experiment YAML field reference](reference/experiment-yaml.md).

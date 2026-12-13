@@ -72,7 +72,8 @@ CLI 退出码继续使用 `0`（运行完成，允许答错及有效 Agent 超�
 | `SOLVER_RESULT_INCOMPLETE` | Agent 未完整结束当前轮次 | 无效，只有明确网络故障才补测 |
 | `SOLVER_OUTPUT_LIMIT` | 输出被 token 上限截断 | 无效，不补测；按主仓 Harness 保留截断错误 |
 | `MODEL_RATE_LIMIT` | 模型服务 429 / 限流 | 明确可恢复时归类 NETWORK_FAILURE；缺少证据不补测 |
-| `MODEL_AUTH_FAILED` | 模型认证或权限拒绝（401/403） | 中止运行 |
+| `MODEL_AUTH_FAILED` | 模型认证失败、登录过期或通用 HTTP 401/403 | 中止运行 |
+| `MODEL_ACCESS_DENIED` | 服务明确拒绝当前账户使用指定模型 | 中止运行 |
 | `MODEL_QUOTA_EXHAUSTED` | 模型额度耗尽 | 中止运行 |
 | `MODEL_UPSTREAM_TIMEOUT` | 模型服务请求或流式响应超时 | 明确传输超时时归类 NETWORK_FAILURE；普通预算耗尽不补测 |
 | `MODEL_UNAVAILABLE` | 模型连接失败、服务 5xx | 明确临时网络故障时归类 NETWORK_FAILURE；缺少证据不补测 |

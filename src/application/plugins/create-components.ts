@@ -14,6 +14,7 @@ import type { ConfigTransportLookup, SolverRuntimeBinding } from "../../core/con
 import { prepareRaySolverRuntime, retainRunSolverRuntime } from "../../infrastructure/ray/solver-runtime-input.js";
 
 export type RunComponentOptions = {
+  nativeSolver?: import("../../core/contracts/plugin.js").NativeSolverBinding;
   plugins?: PluginActivation[];
   signal?: AbortSignal;
   solverRuntimeBinding?: SolverRuntimeBinding;
@@ -32,7 +33,15 @@ export function createPluginRuntime(config: LoadedConfig, experimentDir: string,
       return [name, { model, auth }];
     }),
   );
+  const selected = config.experiment.solver.service;
+  const model = selected ? config.experiment.services[selected] : undefined;
+  const offline: PluginFactoryContext["nativeSolver"] = model?.nativeAuth ? {
+    model, native: { source: model.nativeAuth.source ?? "auto", async acquire() {
+      throw new Error("Offline configuration cannot grant native credentials");
+    } },
+  } : undefined;
   return {
+    ...(offline ? { nativeSolver: offline } : {}),
     network,
     benchmarkName: config.benchmarkName ?? config.experiment.benchmark.name,
     solverName: config.experiment.solver.name,
@@ -118,7 +127,7 @@ export async function createRunComponents(
   }
   const bound = binding ? { ...runtime, solverRuntimeBinding: binding } : runtime;
   const environment = await createEnvironment(bound);
-  const solver = await createSolver(bound);
+  const solver = await createSolver(options.nativeSolver ? { ...bound, nativeSolver: options.nativeSolver } : bound);
   const reportingRuntime = { configDirectory: runtime.configDirectory, resolvePath: runtime.resolvePath };
   const metrics: Metrics[] = [];
   for (const createMetric of createMetrics) metrics.push(await createMetric(reportingRuntime));

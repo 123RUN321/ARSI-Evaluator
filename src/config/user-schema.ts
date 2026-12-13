@@ -20,6 +20,15 @@ export type BenchmarkSelection = Omit<PluginSelection, "service"> & {
   solver?: string | PluginSelection;
   verifier?: string | PluginSelection;
 };
+export function parseNativeAuth(value: unknown): import("../core/contracts/config.js").NativeAuth {
+  if (value === "native") return { mode: "native" };
+  const config = expectRecord(value, "service.auth");
+  rejectUnknown(config, ["mode", "source"], "service.auth");
+  if (config.mode !== "native" || (config.source !== undefined && config.source !== "managed" && config.source !== "system"))
+    throw new TypeError("service.auth requires mode native and optional source system or managed");
+  return config.source === undefined ? { mode: "native" } : { mode: "native", source: config.source };
+}
+
 export type ServiceInput = {
   inputModalities?: import("../core/contracts/task.js").InputModality[];
   model: string;
@@ -29,8 +38,9 @@ export type ServiceInput = {
   contextWindow?: number;
   retry?: { maxAttempts: number };
 } & (
-  | { base_url: string; api_key?: string; provider?: string; gateway?: never }
-  | { gateway: string; base_url?: never; api_key?: never; provider?: never }
+  | { auth?: never; base_url: string; api_key?: string; provider?: string; gateway?: never }
+  | { auth: "native" | import("../core/contracts/config.js").NativeAuth; gateway?: never; api?: never; base_url?: never; api_key?: never; provider?: never }
+  | { auth?: never; gateway: string; base_url?: never; api_key?: never; provider?: never }
 );
 export type UserConfig = {
   mode?: ExperimentMode;
@@ -88,10 +98,16 @@ export function parseUserConfig(value: unknown): UserConfig {
     if (!/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(name)) throw new TypeError(`services.${name} is not a valid service name`);
     const entry = expectRecord(service, `services.${name}`);
     const path = `services.${name}`;
-    rejectUnknown(entry, ["model", "gateway", "base_url", "api_key", "api", "provider", "reasoningEffort", "maxTokens", "contextWindow", "retry", "inputModalities"], path);
+    rejectUnknown(entry, ["model", "auth", "gateway", "base_url", "api_key", "api", "provider", "reasoningEffort", "maxTokens", "contextWindow", "retry", "inputModalities"], path);
     const model = expectNonEmptyString(entry.model, `${path}.model`);
     let parsed: ServiceInput;
-    if (entry.gateway !== undefined) {
+    if (entry.auth !== undefined) {
+      if (mode !== "harness") throw new TypeError("native authentication requires harness mode");
+      for (const key of ["base_url", "api_key", "provider", "api", "gateway"]) {
+        if (entry[key] !== undefined) throw new TypeError(`${path}.auth cannot be combined with ${key}`);
+      }
+      parsed = { model, auth: parseNativeAuth(entry.auth) };
+    } else if (entry.gateway !== undefined) {
       const gateway = expectNonEmptyString(entry.gateway, `${path}.gateway`);
       if (!gateways || !Object.hasOwn(gateways, gateway)) throw new TypeError(`${path}.gateway references unknown gateway ${gateway}`);
       for (const key of ["base_url", "api_key", "provider"]) {

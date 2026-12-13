@@ -8,7 +8,7 @@ export const CODEX_ENTRY = "node_modules/@openai/codex/bin/codex.js";
 export async function codexRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
   const launcherFiles = [
-    ...taskResourceFiles(),
+    ...taskResourceFiles(true),
     { source: fileURLToPath(new URL("../shared/assets/codex-skill-config.mjs", import.meta.url)), target: "codex-skill-config.mjs" },
     { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
     ...["launch.mjs"].map(target => ({

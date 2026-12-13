@@ -36,6 +36,7 @@ For inference, control load with `benchmark.concurrency`. Task filters, `run.max
 | `gateways.<name>.type` | enum | Required per gateway | `magpie`. |
 | `gateways.<name>.url` | string | Default `http://127.0.0.1:3425` | Gateway origin without the API path. |
 | `gateways.<name>.api_key` | environment reference | Required off loopback | Example `${MAGPIE_KEY}`. |
+| `services.<name>.auth` | string or object | Optional | [Native subscription login](../native-auth.md) supports `native` or `{ mode: native, source: system }` / `managed`. Solver only. Omit gateway, URL, key, API and provider. |
 | `services.<name>.gateway` | string | Optional | Gateway name. Mutually exclusive with service-level `base_url`, `api_key` and `provider`. |
 | `services.<name>.base_url` | non-empty string | Required for direct services | Base endpoint for model requests. Use a URL compatible with the selected protocol. |
 | `services.<name>.api_key` | environment reference string | Required for a direct service at execution unless supplied by a supported CLI override | In YAML, use a complete reference such as `${MODEL_API_KEY}`. CLI key overrides target the Solver service. `inspect` accepts missing credentials. |

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join, posix } from "node:path";
 import type { EnvironmentSession, RuntimeRequirement } from "../../core/contracts/environment.js";
-import type { ServiceBinding } from "../../core/contracts/plugin.js";
+import { authenticationEvidence, subscription, type HarnessBinding } from "../../runtimes/shared/subscription.js";
 import type { SolveResult } from "../../core/contracts/result.js";
 import type { AttemptContext, Solver, SolverProvenance } from "../../core/contracts/solver.js";
 import type { PublicTask } from "../../core/contracts/task.js";
@@ -36,16 +36,16 @@ export class ZCodeSolver implements Solver {
   readonly inputModalities = ["text", "image", "pdf"] as const;
   private readonly endpoint: string;
 
-  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy = {},
+  constructor(private readonly binding: HarnessBinding, private readonly policy: SolverToolPolicy = {},
     private readonly provider?: NativeRuntimeProvider) {
     const { model } = binding;
-    if (model.api === null || !["openai-completions", "openai-responses", "anthropic-messages"].includes(model.api)) {
+    if (!("native" in binding) && (model.api === null || !["openai-completions", "openai-responses", "anthropic-messages"].includes(model.api))) {
       throw new TypeError("zcode requires api: openai-completions, openai-responses or anthropic-messages");
     }
     if (model.retry !== undefined) {
       throw new TypeError("zcode does not support services.*.retry");
     }
-    this.endpoint = apiBase(model.endpoint);
+    this.endpoint = "native" in binding ? "" : apiBase(model.endpoint);
   }
 
   requirements(): RuntimeRequirement[] {
@@ -56,16 +56,16 @@ export class ZCodeSolver implements Solver {
     this.provider?.runtimeInstallation(signal) ?? zcodeRuntimeInstallation(signal);
 
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
-    if (this.provider) return { ...toolPolicyProvenance(this.policy, "zcode-native"), ...await this.provider.provenance(signal) };
+    if (this.provider) return { ...authenticationEvidence(this.binding), ...toolPolicyProvenance(this.policy, "zcode-native"), ...await this.provider.provenance(signal) };
     const { cliVersion, commit } = await readZCodeSourceLock(signal);
-    return { ...toolPolicyProvenance(this.policy, "zcode-native"), zcodeVersion: cliVersion, zcodeCommit: commit };
+    return { ...authenticationEvidence(this.binding), ...toolPolicyProvenance(this.policy, "zcode-native"), zcodeVersion: cliVersion, zcodeCommit: commit };
   }
 
   async solve(input: PublicTask, session: EnvironmentSession, context: AttemptContext): Promise<SolveResult> {
     const { signal } = context;
     signal.throwIfAborted();
     const { model, auth } = this.binding;
-    if (!auth.value.trim() || /[\r\n\0]/u.test(auth.value)) {
+    if (auth && (!auth.value.trim() || /[\r\n\0]/u.test(auth.value))) {
       throw new EvaluatorError("MODEL_AUTH_FAILED", "zcode requires a non-empty, single-line API key on its selected service");
     }
     const runtime = session.runtime;
@@ -80,6 +80,7 @@ export class ZCodeSolver implements Solver {
     const token = randomUUID();
     requireInputModalities(input, model.inputModalities ?? ["text"]);
     const media = await loadAttachments(input, session, context);
+    const login = await subscription(this.binding, session, home, context.signal);
     try {
       const handle = await session.start({
         executable: local ? process.execPath : "node",
@@ -91,13 +92,14 @@ export class ZCodeSolver implements Solver {
           outputDir: session.agentOutputDir, skillsDirectories: input.skillsDirectories, mcpServers: input.mcpServers,
           fetchNetwork: typeof session.solveNetwork === "object"
             ? { allowedHosts: normalizeAllowedHosts(session.solveNetwork.allowedHosts) } : session.solveNetwork ?? "bridge",
-          apiKey: auth.value, api: model.api, baseUrl, model: model.name, inputModalities: model.inputModalities, maxTokens: model.maxTokens, contextWindow: model.contextWindow, reasoningEffort: model.reasoningEffort,
+          native: login?.input, apiKey: auth?.value, api: model.api, baseUrl, model: model.name, inputModalities: model.inputModalities, maxTokens: model.maxTokens, contextWindow: model.contextWindow, reasoningEffort: model.reasoningEffort,
           prompt: input.prompt, token, media, toolPolicy: sessionToolPolicy("zcode", this.policy, session),
         }), "utf8"),
       }, signal);
-      return await consumeZCode(handle, { ...context, modelName: model.name, prompt: input.prompt }, [auth.value, token]);
+      return await consumeZCode(handle, { ...context, modelName: model.name, prompt: input.prompt }, login?.secrets ?? [auth?.value ?? "", token]);
     } finally {
-      if (local) await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {
+      if (login) await login.dispose();
+      else if (local) await rm(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {
         context.warning?.({ code: "CLEANUP_FAILED", message: "Could not remove the temporary ZCode state directory" });
       });
     }

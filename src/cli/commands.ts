@@ -4,6 +4,7 @@ import { pluginCommandArguments } from "../application/plugins/cli-extensions.js
 import type { CliExtensions } from "../application/plugins/cli-extensions.js";
 import type { PluginActivation } from "../core/contracts/plugin-extension.js";
 export type Command = (
+  | { kind: "native-auth"; action: "login" | "logout" | "status"; harness?: string; source?: string; environment?: string; json?: boolean }
   | { kind: "benchmark-list"; json: boolean; patchPath?: string }
   | { kind: "benchmark-info"; name: string; patchPath?: string }
   | { kind: "cleanup-images"; file?: string; all: boolean; execute: boolean; patchPath?: string }
@@ -15,7 +16,7 @@ export type Command = (
   | { kind: "compare-recommendation"; base: string; fast: string }
   | { kind: "report"; directory: string }
   | { kind: "plugin"; plugin: PluginCliCommand; argv: string[] }
-  | { kind: "run"; file: string; overrides: CliOverrides; resume?: string | null; taskIdsFile?: string; patchPath?: string }
+  | { kind: "run"; allowNativeAuthInDocker?: boolean; file: string; overrides: CliOverrides; resume?: string | null; taskIdsFile?: string; patchPath?: string }
   | { kind: "warmup"; file: string; overrides: CliOverrides; taskIdsFile?: string; patchPath?: string }
   | { kind: "dry-run"; file: string; overrides: CliOverrides; taskIdsFile?: string; patchPath?: string }
 ) & { networkConfigPath?: string };
@@ -25,6 +26,7 @@ import type { CliOverrides } from "../core/contracts/config.js";
 import type { PluginCliCommand } from "../core/contracts/plugin-extension.js";
 
 interface Options extends Omit<CliOverrides, "plugins"> {
+  allowNativeAuthInDocker?: boolean;
   patch?: string; taskIdsFile?: string; resume?: boolean | string; dryRun?: boolean;
   all?: boolean; yes?: boolean; benchmark?: string; output?: string; json?: boolean;
   run?: string; taskId?: string[]; requestId?: string; reason?: string;
@@ -45,6 +47,19 @@ export function parseCommand(argv: string[], extensions: CliExtensions = { comma
     .description("Run benchmark experiments, inspect configuration, and rebuild saved reports.")
     .exitOverride().configureOutput({ writeOut: text => { help += text; }, writeErr: text => { help += text; } });
   program.addHelpText("after", `\nExamples:\n  arsi-evaluator run experiment.yaml\n  arsi-evaluator run --help\n  arsi-evaluator report <run-dir>\n${pluginExamples ? pluginExamples + "\n" : ""}\nUse <command> --help for parameter details.`);
+  for (const action of ["login", "logout"] as const) {
+    const cmd = program.command(action).argument("<harness>", "codex, claudecode, kimicode or zcode")
+      .description(action === "login" ? "Sign in with the official harness" : "Remove Evaluator-managed authentication only");
+    if (action === "login") cmd.addOption(new Option("--source <source>").choices(["system", "managed"]))
+      .addOption(new Option("--environment <environment>").choices(["local", "docker"]));
+    cmd.action((harness: string, options: { source?: string; environment?: string }) => {
+      result = { kind: "native-auth", action, harness, ...options };
+    });
+  }
+  program.command("auth").description("Inspect native authentication").command("status [harness]")
+    .option("--json", "Print JSON").action((harness: string | undefined, options: { json?: boolean }) => {
+      result = { kind: "native-auth", action: "status", ...(harness ? { harness } : {}), json: options.json ?? false };
+    });
   const patch = (cmd: Commander) => cmd.option("--patch <path>", "Load an explicit plugin patch; path is relative to the current directory");
   const network = (cmd: Commander) => cmd.option("--network <yaml>", "Use this network YAML for source endpoints, proxies, and download settings");
   const networkOptions = (opts: Options) => opts.network === undefined ? {} : { networkConfigPath: resolve(opts.network) };
@@ -70,12 +85,14 @@ export function parseCommand(argv: string[], extensions: CliExtensions = { comma
     if (name === "run" || name === "warmup") {
       progress(cmd).option("--task-ids-file <json>", "Select tasks from a JSON object containing a taskIds array; overrides sampling");
     }
-    if (name === "run") cmd.option("--dry-run", "Resolve the dataset and list selected task IDs without solving tasks")
+    if (name === "run") cmd.option("--allow-native-auth-in-docker", "Allow personal credentials in trusted local Docker tasks")
+      .option("--dry-run", "Resolve the dataset and list selected task IDs without solving tasks")
       .addOption(new Option("--resume [run-id]", "Resume a saved run; omit the ID to select automatically").conflicts("dryRun"));
     cmd.addHelpText("after", `\nExample:\n  arsi-evaluator ${name} experiment.yaml`);
     cmd.action((file: string, opts: Options) => {
       result = { kind: name === "run" && opts.dryRun ? "dry-run" : name, file, ...common(opts),
         ...(opts.taskIdsFile === undefined ? {} : { taskIdsFile: opts.taskIdsFile }),
+        ...(opts.allowNativeAuthInDocker && !opts.dryRun ? { allowNativeAuthInDocker: true } : {}),
         ...(opts.resume === undefined ? {} : { resume: opts.resume === true ? null : String(opts.resume) }) };
     });
   }

@@ -33,7 +33,10 @@
 
 | 完整命令 | 用途 | 可选参数 |
 | --- | --- | --- |
-| `arsi-evaluator run <yaml>` | 执行评测并保存结果。 | `--patch <path>`, `--network <yaml>`, `--progress <mode>`, `--task-ids-file <json>`, `--model <name>`, `--endpoint <url>`, `--api-key <key>`, `--api-key-env <name>` |
+| `arsi-evaluator login <harness>` | 复用或启动[官方登录](../native-auth.zh-CN.md)。 | `--source system\|managed`, `--environment local\|docker` |
+| `arsi-evaluator auth status [harness]` | 检查 CLI 版本和两种环境的可用登录来源。 | `--json` |
+| `arsi-evaluator logout <harness>` | 删除本机独立登录，保留原系统账户。 | — |
+| `arsi-evaluator run <yaml>` | 执行评测并保存结果。 | `--patch <path>`, `--network <yaml>`, `--progress <mode>`, `--task-ids-file <json>`, `--model <name>`, `--endpoint <url>`, `--api-key <key>`, `--api-key-env <name>`, `--allow-native-auth-in-docker` |
 | `arsi-evaluator run <yaml> --dry-run` | 解析数据集并列出所选任务 ID，必要时会下载数据集。 | 见 `run` 一行 |
 | `arsi-evaluator run <yaml> --resume [run-id]` | 续跑已有评测。省略 ID 时自动选择可续跑的 Run。 | 见 `run` 一行 |
 | `arsi-evaluator run <yaml> --tracer [url]` | 运行评测并将 Attempt 证据同步到 Tracer。传入 URL 可指定本次使用的 Collector 地址。 | 见 `run` 一行 |

@@ -85,7 +85,11 @@ function servicesInput(user: UserConfig, selected: string | undefined, solver: s
       throw new TypeError(`services.${name}.api_key must reference an environment variable as \${NAME}`);
     const path = `services.${name}`;
     let binding;
-    if (model.gateway !== undefined) {
+    if (model.auth !== undefined) {
+      if (name !== selected || !["codex", "claudecode", "kimicode", "zcode"].includes(solver ?? ""))
+        throw new TypeError(`${path}.auth native requires a selected codex, claudecode, kimicode or zcode solver`);
+      binding = { nativeAuth: model.auth };
+    } else if (model.gateway !== undefined) {
       const gateway = user.gateways?.[model.gateway];
       if (!gateway) throw new TypeError(`${path}.gateway references unknown gateway ${model.gateway}`);
       binding = gatewayService(gateway, path, name === selected ? solver : undefined, model.api);

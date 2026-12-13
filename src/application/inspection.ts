@@ -76,6 +76,10 @@ export async function inspectExperiment(options: InspectionOptions & { env?: Nod
       document: {
         mode: config.experiment.mode ?? "harness",
         origins,
+        ...(Object.values(config.experiment.services).some(service => service.nativeAuth) ? {
+          nativeBindings: Object.fromEntries(Object.entries(config.experiment.services).filter(([, service]) => service.nativeAuth)
+            .map(([name, service]) => [name, { harness: config.experiment.solver.name, model: service.name, source: service.nativeAuth?.source ?? "auto" }])),
+        } : {}),
         ...(gatewayBindings.length ? { gatewayBindings: Object.fromEntries(gatewayBindings) } : {}),
         ...(settings.measurementMode ? { measurement: {
           collect: settings.measurementMode, concurrency: settings.nativeConcurrency ? "configured" : settings.concurrency,

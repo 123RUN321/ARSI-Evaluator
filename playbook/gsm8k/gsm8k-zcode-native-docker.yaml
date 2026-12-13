@@ -1,0 +1,14 @@
+services:
+  default:
+    auth: native
+    model: ${GLM_MODEL}
+
+benchmark:
+  name: gsm8k
+  solver:
+    name: zcode
+
+environment: docker
+
+run:
+  maxTasks: 1

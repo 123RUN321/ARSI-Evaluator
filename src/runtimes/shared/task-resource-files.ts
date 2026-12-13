@@ -7,8 +7,9 @@ function files(targets: string[]): RuntimeInstallation["files"] {
   }));
 }
 
-export function taskResourceFiles() {
-  return files(["runtimes/shared/assets/task-resources.mjs", "runtimes/shared/assets/selected-cli.mjs",
+export function taskResourceFiles(subscription = false) {
+  return files([...(subscription ? ["runtimes/shared/assets/native-auth.mjs"] : []),
+    "runtimes/shared/assets/task-resources.mjs", "runtimes/shared/assets/selected-cli.mjs",
     "infrastructure/network/web-search.mjs", "infrastructure/network/web-fetch.mjs"]);
 }
 

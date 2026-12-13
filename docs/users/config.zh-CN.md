@@ -1,5 +1,7 @@
 # 渐进式实验配置
 
+选择 `services.<name>.auth: native` 时，Solver 使用官方登录，省略 `base_url`、`api_key`、`api`、`provider` 和 `gateway`。详见[原生订阅登录](native-auth.zh-CN.md)。
+
 > [English](./config.md) | 中文
 
 字段路径、类型、默认值和插件参数入口见[实验 YAML 字段参考](reference/experiment-yaml.zh-CN.md)。

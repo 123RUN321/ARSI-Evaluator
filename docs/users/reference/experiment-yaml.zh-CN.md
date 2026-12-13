@@ -36,6 +36,7 @@
 | `gateways.<name>.type` | 枚举 | 声明网关时必填 | `magpie`。 |
 | `gateways.<name>.url` | 字符串 | 默认 `http://127.0.0.1:3425` | 网关根地址，不含 API 路径。 |
 | `gateways.<name>.api_key` | 环境变量引用 | 非回环地址必填 | 如 `${MAGPIE_KEY}`。 |
+| `services.<name>.auth` | 字符串或对象 | 可选 | [原生订阅登录](../native-auth.zh-CN.md) 支持 `native` 或 `{ mode: native, source: system }` / `managed`. 只用于所选官方 Solver，和网关、端点、API Key、协议及 provider 互斥。 |
 | `services.<name>.gateway` | 字符串 | 可选 | 引用网关，与服务的 `base_url`、`api_key`、`provider` 互斥。 |
 | `services.<name>.base_url` | 非空字符串 | 直连必填 | 模型请求的基础地址，须符合所选协议。 |
 | `services.<name>.api_key` | 环境变量引用字符串 | 直连服务执行时需要，可由支持的 CLI 选项提供 | YAML 使用完整引用，如 `${MODEL_API_KEY}`。CLI 凭证覆盖只作用于 Solver 服务。`inspect` 允许缺少凭证。 |

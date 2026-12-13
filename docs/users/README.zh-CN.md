@@ -1,5 +1,7 @@
 # Evaluator 用户文档
 
+[原生订阅登录](native-auth.zh-CN.md)支持在 Local 和本机 Docker 使用 Codex、Claude Code、Kimi Code 和智谱 BigModel 官方认证。
+
 > [English](./README.md) | 中文
 
 先完成安装并跑通一个场景，再查通用操作。Benchmark 的版本、评分和限制在 `benchmarks/`，部署条件在 `deployment/`，故障处理在 `faq/`。

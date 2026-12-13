@@ -1,5 +1,7 @@
 # Use models through Magpie
 
+To use a subscription with its own official CLI, choose [Native subscription login](native-auth.md) without Magpie.
+
 > English | [中文](gateways.zh-CN.md)
 
 The third-party tool [Magpie](https://usemagpie.ai/docs/integrate) provides the gateway in this guide and handles subscription sign-in, account selection and request forwarding. Evaluator calls the configured model endpoints. Services in one experiment can share a gateway and use [direct API connections](config.md) alongside it.

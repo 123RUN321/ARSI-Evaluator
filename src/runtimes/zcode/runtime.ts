@@ -20,7 +20,7 @@ export async function zcodeRuntimeInstallation(signal: AbortSignal, release?: { 
   const { cliVersion, commit } = await readZCodeSourceLock(signal, release?.root);
   if (release && release.version !== cliVersion) throw new TypeError("ZCode lock does not match the requested CLI version");
   const launcherFiles = [
-      ...taskResourceFiles(),
+      ...taskResourceFiles(true),
       ...["launch.mjs", "cli.mjs"]
         .map(target => ({ source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target })),
       { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },

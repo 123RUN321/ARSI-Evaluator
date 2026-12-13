@@ -1,5 +1,7 @@
 # 实验配置示例
 
+[原生订阅单题示例](../docs/users/native-auth.zh-CN.md)覆盖 Codex、Claude Code、Kimi Code、智谱 BigModel 的 Local 和 Docker 运行方式。
+
 正式 YAML 按 Benchmark 分类，均使用[渐进式配置](../docs/users/config.zh-CN.md)。正式质量评测配置默认运行所选版本、场景的全部题目；[GSM8K 快速入门](gsm8k/gsm8k-quick-start.yaml)运行两题，[Magpie + Codex](gsm8k/gsm8k-magpie-codex.yaml) 运行一题，用于检查安装和模型配置。
 
 通过 Magpie 使用订阅前，请先阅读[订阅使用与反向代理风险说明](../docs/users/gateways.zh-CN.md)。
