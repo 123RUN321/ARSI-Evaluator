@@ -1,0 +1,14 @@
+services:
+  default:
+    auth: native
+    model: ${CLAUDE_MODEL}
+
+benchmark:
+  name: gsm8k
+  solver:
+    name: claudecode
+
+environment: local
+
+run:
+  maxTasks: 1

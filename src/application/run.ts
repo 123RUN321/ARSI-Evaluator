@@ -6,7 +6,6 @@ import { dirname, join, resolve } from "node:path";
 import { createRunComponents, createBenchmark, createPluginRuntime } from "./plugins/create-components.js";
 import { loadConfig } from "./config.js";
 import { assertJsonValue } from "../core/validation/input.js";
-import { solverBinding } from "../core/policies/service-bindings.js";
 import { type CliOverrides } from "../core/contracts/config.js";
 import { type LoadedConfig } from "../config/loaded.js";
 import type { RunComponents } from "../core/contracts/components.js";
@@ -28,6 +27,7 @@ export type EvaluationResult =
   | ({ kind: "ray-jobs" } & JobsExperimentResult);
 
 export type EvaluatorRunOptions = {
+  allowNativeAuthInDocker?: boolean;
   configPath: string;
   /** Explicit network YAML; otherwise EVALUATOR_NETWORK_CONFIG or ~/.arsi-evaluator/network.yaml. */
   networkConfigPath?: string;
@@ -156,8 +156,11 @@ export async function executeExperiment(options: ExecutionOptions): Promise<Exec
     await registry.loadPlugins(pluginSelections.map(plugin => plugin.id));
     registry.prepareStoreDecorators(pluginSelections);
     const experiment = config.experiment;
-    const model = experiment.solver.service ? solverBinding(config).model : undefined;
-    const routing = model ? `; service=${experiment.solver.service}; model=${model.name}; endpoint=${model.endpoint ?? "provider default"}` : "";
+    const model = experiment.solver.service ? experiment.services[experiment.solver.service] : undefined;
+    const nativeSolver = model?.nativeAuth
+      ? await (await import("./native-auth.js")).resolveNativeSolver(experiment, model, options.allowNativeAuthInDocker === true, signal)
+      : undefined;
+    const routing = nativeSolver ? `; model=${model?.name}; auth=native (${nativeSolver.native.source})` : model ? `; service=${experiment.solver.service}; model=${model.name}; endpoint=${model.endpoint ?? "provider default"}` : "";
     progress({ phase: "bootstrap", message: `Initializing plugins: benchmark=${experiment.benchmark.name}, environment=${experiment.environment.name}, solver=${experiment.solver.name}, scheduler=${experiment.scheduler.name}${routing}` });
     if (config.deployment) {
       const { RayJobsDeployment } = await import("./ray/deployment.js");
@@ -189,6 +192,7 @@ export async function executeExperiment(options: ExecutionOptions): Promise<Exec
       const resumeDirectory = resume === undefined ? undefined : await resolveResumeRun(experiment.output.directory, resume);
       const solverRuntimeBinding = options.execution?.solverRuntimeBinding;
       components = await createRunComponents(registry, config, dirname(file), undefined, undefined, { plugins: pluginSelections, signal,
+        ...(nativeSolver ? { nativeSolver } : {}),
         prepareRuntime: !options.execution, ...(resumeDirectory ? { resumeDirectory } : {}),
         ...(solverRuntimeBinding === undefined ? {} : { solverRuntimeBinding }) });
       const snapshot = await runEngine({ components, config, signal, onProgress: progress,

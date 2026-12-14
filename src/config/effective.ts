@@ -1,3 +1,4 @@
+import { parseNativeAuth } from "./user-schema.js";
 import { parseMode } from "../core/validation/input.js";
 import { parseInputModalities } from "../core/validation/multimodal.js";
 import { parseReasoningEffort, validateReasoningEffortApi } from "../core/validation/reasoning-effort.js";
@@ -23,7 +24,7 @@ function parseModelRetry(value: unknown): { maxAttempts: number } {
 }
 
 export function parseModel(model: Record<string, unknown>): ModelConfig {
-  rejectUnknown(model, ["name", "endpoint", "provider", "api", "apiKey", "apiKeyEnv", "reasoningEffort", "maxTokens", "contextWindow", "retry", "inputModalities"], "model");
+  rejectUnknown(model, ["name", "nativeAuth", "endpoint", "provider", "api", "apiKey", "apiKeyEnv", "reasoningEffort", "maxTokens", "contextWindow", "retry", "inputModalities"], "model");
   const name = expectNonEmptyString(model.name, "model.name");
   const endpoint =
     model.endpoint === undefined || model.endpoint === null
@@ -35,7 +36,10 @@ export function parseModel(model: Record<string, unknown>): ModelConfig {
       : expectNonEmptyString(model.provider, "model.provider");
   const api = model.api === undefined || model.api === null ? null : expectNonEmptyString(model.api, "model.api");
 
-  if (provider === null && api === null) {
+  const nativeAuth = model.nativeAuth === undefined ? undefined : parseNativeAuth(model.nativeAuth);
+  if (nativeAuth && (api || provider || endpoint || model.apiKey !== undefined || model.apiKeyEnv !== undefined))
+    throw new TypeError("Native authentication conflicts with endpoint, provider, api or API key overrides");
+  if (!nativeAuth && provider === null && api === null) {
     throw new TypeError("model must declare a recognized provider or API protocol");
   }
   if (provider !== null && !KNOWN_PROVIDERS.has(provider)) {
@@ -45,10 +49,11 @@ export function parseModel(model: Record<string, unknown>): ModelConfig {
     throw new TypeError(`model.api is not recognized: ${api}`);
   }
   const reasoningEffort = model.reasoningEffort === undefined ? undefined : parseReasoningEffort(model.reasoningEffort, "model.reasoningEffort");
-  if (reasoningEffort !== undefined) validateReasoningEffortApi(reasoningEffort, api, "model.reasoningEffort");
+  if (!nativeAuth && reasoningEffort !== undefined) validateReasoningEffortApi(reasoningEffort, api, "model.reasoningEffort");
   // Preserve the old persisted shape and resume fingerprint when omitted.
   return {
     name,
+    ...(nativeAuth ? { nativeAuth } : {}),
     ...(model.inputModalities === undefined ? {} : { inputModalities: parseInputModalities(model.inputModalities) }),
     endpoint,
     provider,

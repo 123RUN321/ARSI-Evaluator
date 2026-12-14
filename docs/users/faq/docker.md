@@ -1,5 +1,7 @@
 # Docker and Cross-Architecture FAQ
 
+For [Native subscription login](../native-auth.md), supply `--allow-native-auth-in-docker` only for trusted local bridge tasks. Code running as the solver user may read credentials. YAML cannot authorize access.
+
 > English | [中文](./docker.zh-CN.md)
 
 [FAQ index](README.md) · [Docker platforms](../deployment/docker-platform.md)

@@ -8,7 +8,7 @@ export const CLAUDE_CODE_ENTRY = "node_modules/@anthropic-ai/claude-code/bin/cla
 export async function claudeCodeRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
   const launcherFiles = [
-    ...taskResourceFiles(),
+    ...taskResourceFiles(true),
     ...["launch.mjs", "search-hook.mjs", "file-scope-hook.mjs"].map(target => ({
       source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
     })),

@@ -1,5 +1,7 @@
 # Docker Target Platforms
 
+For [Native subscription login](../native-auth.md), supply `--allow-native-auth-in-docker` only for trusted local bridge tasks. Code running as the solver user may read credentials. YAML cannot authorize access.
+
 > English | [中文](./docker-platform.zh-CN.md)
 
 ```yaml

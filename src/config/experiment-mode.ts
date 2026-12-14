@@ -15,8 +15,9 @@ function forbidden(row: Record<string, unknown>, fields: string[], prefix: strin
 
 /** Validate the public document before reading a target file or expanding private plugin options. */
 export function validateExperiment(source: Record<string, unknown>, profiles?: readonly ConfigProfile[]) {
-  rejectUnknown(source, ["mode", "target", "hardware", "deployment", "services", "benchmark", "environment", "scheduler", "store", "metrics", "reporter", "run", "output"], "configuration");
+  rejectUnknown(source, ["mode", "target", "hardware", "deployment", "gateways", "services", "benchmark", "environment", "scheduler", "store", "metrics", "reporter", "run", "output"], "configuration");
   const mode = parseMode(source.mode);
+  if (mode !== "harness") forbidden(source, ["gateways"], "", "requires harness mode");
   const b = typeof source.benchmark === "string" ? { name: source.benchmark } : expectRecord(source.benchmark, "benchmark");
   const name = expectNonEmptyString(b.name, "benchmark.name");
   const chain = profiles ? validateBenchmarkMode(name, mode, profiles) : [];

@@ -51,6 +51,19 @@ test("Codex reads split UTF-8 events, selects the last answer and removes the ke
   expect(trajectory.steps).toContainEqual(expect.objectContaining({ source: "agent", message: "答案\n[redacted]" }));
 });
 
+test("native OAuth fields are removed from failed events, stderr and ATIF", async () => {
+  const context = await attempt();
+  const secrets = [secret, "synthetic-refresh/credential", "synthetic-access-token"];
+  const diagnostic = "Access token has expired " + secrets.join(" ");
+  const events = jsonl(message(diagnostic), { type: "turn.failed", error: { message: diagnostic } });
+  const handle = processWith(chunks(events), 1);
+  const failure = await consumeCodex(handle, context, secrets).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ code: "MODEL_AUTH_FAILED" });
+  const evidence = await Promise.all(["session.jsonl", "trajectory.json", "stderr.log"].map(file =>
+    readFile(join(context.paths.agent, file), "utf8")));
+  for (const value of secrets) expect([String(failure), ...evidence].join("\n")).not.toContain(value);
+});
+
 test("Codex accepts an artifact-only turn and records missing usage as unknown", async () => {
   const result = await consumeCodex(processWith(chunks(jsonl({ type: "turn.completed" }))), await attempt(), secret);
   expect(result).toEqual({ finalText: "", usage: { inputTokens: null, outputTokens: null, totalTokens: null } });

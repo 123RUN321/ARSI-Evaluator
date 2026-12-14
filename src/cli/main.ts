@@ -186,6 +186,16 @@ async function runCliCommand(
     io.out(command.text);
     return command.exitCode ?? 0;
   }
+  if (command.kind === "native-auth") {
+    try {
+      const { nativeAuthCommand } = await import("../application/native-auth.js");
+      io.out(await nativeAuthCommand(command, signal));
+      return 0;
+    } catch (error) {
+      failure(error);
+      return signal.aborted ? 130 : 2;
+    }
+  }
   if (command.kind === "plugin") {
     const label = command.plugin.name;
     // Plugin operations are infrastructure failures, so they must not use the task-oriented error taxonomy
@@ -321,6 +331,7 @@ async function runCliCommand(
   catch (error) { failure(error); return signal.aborted ? 130 : 2; }
   const outcome = await executeExperiment({ ...networkOptions, configPath: command.file, overrides: command.overrides, signal,
     ...(command.patchPath === undefined ? {} : { patchPath: command.patchPath }),
+    ...(command.allowNativeAuthInDocker ? { allowNativeAuthInDocker: true } : {}),
     ...(command.resume === undefined ? {} : { resume: command.resume === null ? true : command.resume }),
     ...(taskIds === undefined ? {} : { taskIds }),
     ...(execution === undefined ? {} : { execution }),

@@ -1,4 +1,5 @@
 import { parseInputModalities } from "../core/validation/multimodal.js";
+import { parseGateways, type GatewayInput } from "./model-gateway.js";
 import type { HardwareKind } from "../core/contracts/hardware.js";
 import { parseHardware } from "./hardware.js";
 import { parseDeployment, type Deployment } from "./deployment.js";
@@ -19,23 +20,34 @@ export type BenchmarkSelection = Omit<PluginSelection, "service"> & {
   solver?: string | PluginSelection;
   verifier?: string | PluginSelection;
 };
+export function parseNativeAuth(value: unknown): import("../core/contracts/config.js").NativeAuth {
+  if (value === "native") return { mode: "native" };
+  const config = expectRecord(value, "service.auth");
+  rejectUnknown(config, ["mode", "source"], "service.auth");
+  if (config.mode !== "native" || (config.source !== undefined && config.source !== "managed" && config.source !== "system"))
+    throw new TypeError("service.auth requires mode native and optional source system or managed");
+  return config.source === undefined ? { mode: "native" } : { mode: "native", source: config.source };
+}
+
 export type ServiceInput = {
   inputModalities?: import("../core/contracts/task.js").InputModality[];
   model: string;
-  base_url: string;
-  api_key?: string;
   api?: string;
-  provider?: string;
   reasoningEffort?: ReasoningEffort;
   maxTokens?: number;
   contextWindow?: number;
   retry?: { maxAttempts: number };
-};
+} & (
+  | { auth?: never; base_url: string; api_key?: string; provider?: string; gateway?: never }
+  | { auth: "native" | import("../core/contracts/config.js").NativeAuth; gateway?: never; api?: never; base_url?: never; api_key?: never; provider?: never }
+  | { auth?: never; gateway: string; base_url?: never; api_key?: never; provider?: never }
+);
 export type UserConfig = {
   mode?: ExperimentMode;
   /** Defaults to NPU for existing callers and saved configurations. */
   hardware?: HardwareKind;
   deployment?: Deployment;
+  gateways?: Record<string, GatewayInput>;
   services: Record<string, ServiceInput>;
   benchmark: string | BenchmarkSelection;
   environment?: string | EnvironmentInput;
@@ -75,18 +87,39 @@ export function normalizeComponentSelection(value: unknown, role: "environment" 
 
 export function parseUserConfig(value: unknown): UserConfig {
   const record = expectRecord(value, "configuration");
-  rejectUnknown(record, ["mode", "hardware", "services", "benchmark", "environment", "scheduler", "store", "reporter", "metrics", "run", "output", "deployment"], "configuration");
+  rejectUnknown(record, ["mode", "hardware", "gateways", "services", "benchmark", "environment", "scheduler", "store", "reporter", "metrics", "run", "output", "deployment"], "configuration");
   const mode = parseMode(record.mode);
+  if (record.gateways !== undefined && mode !== "harness") throw new TypeError("gateways requires harness mode");
+  const gateways = record.gateways === undefined ? undefined : parseGateways(record.gateways);
   const services = expectRecord(record.services ?? {}, "services");
   if (mode === "harness" && !Object.keys(services).length) throw new TypeError("services must declare at least one service");
   const parsedServices: UserConfig["services"] = {};
   for (const [name, service] of Object.entries(services)) {
     if (!/^[A-Za-z_][A-Za-z0-9_-]*$/u.test(name)) throw new TypeError(`services.${name} is not a valid service name`);
     const entry = expectRecord(service, `services.${name}`);
-    rejectUnknown(entry, ["model", "base_url", "api_key", "api", "provider", "reasoningEffort", "maxTokens", "contextWindow", "retry", "inputModalities"], `services.${name}`);
-    const parsed: ServiceInput = { model: expectNonEmptyString(entry.model, `services.${name}.model`), base_url: expectNonEmptyString(entry.base_url, `services.${name}.base_url`) };
-    for (const key of ["api_key", "api", "provider"] as const)
-      if (entry[key] !== undefined) parsed[key] = expectNonEmptyString(entry[key], `services.${name}.${key}`);
+    const path = `services.${name}`;
+    rejectUnknown(entry, ["model", "auth", "gateway", "base_url", "api_key", "api", "provider", "reasoningEffort", "maxTokens", "contextWindow", "retry", "inputModalities"], path);
+    const model = expectNonEmptyString(entry.model, `${path}.model`);
+    let parsed: ServiceInput;
+    if (entry.auth !== undefined) {
+      if (mode !== "harness") throw new TypeError("native authentication requires harness mode");
+      for (const key of ["base_url", "api_key", "provider", "api", "gateway"]) {
+        if (entry[key] !== undefined) throw new TypeError(`${path}.auth cannot be combined with ${key}`);
+      }
+      parsed = { model, auth: parseNativeAuth(entry.auth) };
+    } else if (entry.gateway !== undefined) {
+      const gateway = expectNonEmptyString(entry.gateway, `${path}.gateway`);
+      if (!gateways || !Object.hasOwn(gateways, gateway)) throw new TypeError(`${path}.gateway references unknown gateway ${gateway}`);
+      for (const key of ["base_url", "api_key", "provider"]) {
+        if (entry[key] !== undefined) throw new TypeError(`${path}.gateway cannot be combined with ${key}`);
+      }
+      parsed = { model, gateway };
+    } else {
+      parsed = { model, base_url: expectNonEmptyString(entry.base_url, `${path}.base_url`) };
+      for (const key of ["api_key", "provider"] as const)
+        if (entry[key] !== undefined) parsed[key] = expectNonEmptyString(entry[key], `${path}.${key}`);
+    }
+    if (entry.api !== undefined) parsed.api = expectNonEmptyString(entry.api, `${path}.api`);
     if (entry.inputModalities !== undefined) parsed.inputModalities = parseInputModalities(entry.inputModalities);
     if (entry.reasoningEffort !== undefined) parsed.reasoningEffort = parseReasoningEffort(entry.reasoningEffort, `services.${name}.reasoningEffort`);
     if (entry.maxTokens !== undefined) parsed.maxTokens = expectPositiveInteger(entry.maxTokens, `services.${name}.maxTokens`);
@@ -113,6 +146,7 @@ export function parseUserConfig(value: unknown): UserConfig {
     ...(rawBenchmark.verifier === undefined ? {} : { verifier: normalizeSelection(rawBenchmark.verifier, "benchmark.verifier", [], true) }),
   };
   const result: UserConfig = { ...(mode !== "harness" ? { mode } : {}), services: parsedServices, benchmark,
+    ...(gateways === undefined ? {} : { gateways }),
     ...(record.hardware === undefined ? {} : { hardware: parseHardware(record.hardware) }),
     ...(record.deployment === undefined ? {} : { deployment: parseDeployment(record.deployment) }) };
   for (const role of ["environment", "scheduler", "store", "reporter"] as const) {

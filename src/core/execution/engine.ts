@@ -157,8 +157,10 @@ export async function executeEngine({
   const previousAttempts = previous ? await components.store.listAttempts() : [];
   const unconfirmedAttempts = previousAttempts.filter(attempt => attempt.record && hasUnconfirmedCleanup(attempt.record));
   const resume = previous ? planResume(previous, previousAttempts, fingerprintResumeConfig(config.persisted)) : null;
-  const bound = config.experiment.solver.service ? solverBinding(config) : undefined;
-  const solverProvenance = await resolveSolverProvenance(components.solver, signal, bound ? [bound.auth.value] : [], previous?.solverProvenance);
+  const service = config.experiment.solver.service;
+  const solverModel = service && config.experiment.services[service];
+  const bound = solverModel && solverModel.nativeAuth ? { model: solverModel, auth: undefined } : service ? solverBinding(config) : undefined;
+  const solverProvenance = await resolveSolverProvenance(components.solver, signal, bound?.auth ? [bound.auth.value] : [], previous?.solverProvenance);
   if (components.scheduler.executionLocation === "remote" && solverProvenance?.runtimeReproducibility === "limited")
     throw new TypeError("Distributed execution requires locked dependencies or a portable artifact");
   if (previous) assertResumeSolverProvenance(previous.solverProvenance, solverProvenance);
@@ -203,7 +205,7 @@ export async function executeEngine({
         run: experiment.run,
       },
       (_key, value: unknown) =>
-        typeof value === "string" && bound?.auth.value ? value.replaceAll(bound.auth.value, "[redacted]") : value,
+        typeof value === "string" && bound?.auth?.value ? value.replaceAll(bound.auth.value, "[redacted]") : value,
     ),
   );
   const resultLayout = previous ? previous.resultLayout : scenarioLayout(components.benchmark, experiment);

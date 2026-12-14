@@ -1,0 +1,14 @@
+services:
+  default:
+    auth: native
+    model: ${KIMI_MODEL}
+
+benchmark:
+  name: gsm8k
+  solver:
+    name: kimicode
+
+environment: docker
+
+run:
+  maxTasks: 1

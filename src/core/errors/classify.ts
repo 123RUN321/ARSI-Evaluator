@@ -86,8 +86,10 @@ function selectCode(values: unknown[], context: ErrorContext): ErrorCode {
   if (context.phase === "solve" || context.component === "model") {
     const statuses = values.map(value => own(value, "status") ?? own(value, "statusCode"));
     const hasStatus = (...wanted: number[]) => statuses.some(status => typeof status === "number" && wanted.includes(status));
-    if (/insufficient_quota|quota[ _-]exceeded|credit.*exhaust|billing.*limit/iu.test(diagnostics)) return "MODEL_QUOTA_EXHAUSTED";
-    if (hasStatus(401, 403) || /AuthenticationError|PermissionDeniedError|\bauthentication (?:failed|failure)\b|invalid[ _-]?api[ _-]?key|unauthorized|\bforbidden\b|HTTP\s+(?:401|403)\b/iu.test(diagnostics)) return "MODEL_AUTH_FAILED";
+    if (/insufficient_quota|quota[ _-]exceeded|credit.*exhaust|billing.*limit|reached your usage limit|hit your usage limit/iu.test(diagnostics)) return "MODEL_QUOTA_EXHAUSTED";
+    if (/\bmodel is not supported when using .+ account|\b(?:do not|does not) have access to (?:the |this )?model\b|\bmodel access denied\b/iu.test(diagnostics))
+      return "MODEL_ACCESS_DENIED";
+    if (hasStatus(401, 403) || /AuthenticationError|PermissionDeniedError|\b(?:access|refresh|oauth)[ _-]?token (?:has )?expired|\bauthentication (?:failed|failure)\b|invalid[ _-]?api[ _-]?key|unauthorized|\bforbidden\b|HTTP\s+(?:401|403)\b/iu.test(diagnostics)) return "MODEL_AUTH_FAILED";
     if (hasStatus(429) || /HTTP\s+429\b|RateLimitError|rate[ _-]?limit|too many requests/iu.test(diagnostics)) return "MODEL_RATE_LIMIT";
     if (/CONTEXT_WINDOW_EXCEEDED|context[_ ]length[_ ]exceeded|maximum context length/iu.test(diagnostics)) return "MODEL_CONTEXT_LIMIT";
     if (hasStatus(400, 404, 413, 422) || /BadRequestError|HTTP\s+(?:400|404|413|422)\b/iu.test(diagnostics)) return "MODEL_REQUEST_INVALID";

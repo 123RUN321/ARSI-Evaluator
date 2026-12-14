@@ -16,12 +16,13 @@ function usageFrom(value: JsonValue | undefined): Usage {
   return { inputTokens, outputTokens, totalTokens: tokenCount(total) };
 }
 
-export function consumeCodex(handle: ProcessHandle, context: AttemptContext, secret: string): Promise<SolveResult> {
+export function consumeCodex(handle: ProcessHandle, context: AttemptContext, secret: string | readonly string[]): Promise<SolveResult> {
   let finalText = "";
   let terminal: "turn.completed" | "turn.failed" | undefined;
   let usage = usageFrom(undefined);
   let diagnostic = "";
-  return consumeCliJsonl(handle, context, [secret], {
+  const secrets = typeof secret === "string" ? [secret] : secret;
+  return consumeCliJsonl(handle, context, secrets, {
     solver: "codex",
     label: "Codex",
     accept(event) {
@@ -33,7 +34,7 @@ export function consumeCodex(handle: ProcessHandle, context: AttemptContext, sec
       if (type === "turn.started" || type.startsWith("item.")) context.activity?.({});
       if (type === "error" || type === "turn.failed") {
         const message = record(event.error)?.message ?? event.message;
-        if (typeof message === "string") diagnostic = redactDiagnostic(message, [secret]);
+        if (typeof message === "string") diagnostic = redactDiagnostic(message, secrets);
       }
       if (type === "turn.completed" || type === "turn.failed") {
         if (terminal !== undefined) throw new EvaluatorError("SOLVER_PROTOCOL_INVALID", "Codex emitted multiple terminal turn events");

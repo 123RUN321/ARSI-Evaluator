@@ -50,7 +50,7 @@ export async function launchCodeCli({ entry, native = false, enforceMaxTurns = f
   let options;
   try {
     resources = await taskServers(input, entry.includes("opencode-ai"));
-    relay = await startModelRelay({
+    if (!input.native) relay = await startModelRelay({
       api: input.api, baseUrl: input.baseUrl, apiKey: input.apiKey, token: input.token, maxTokens: input.maxTokens,
       completeWebTools: resources.completeWebTools, disableBuiltinTools: input.toolPolicy.tools === "none", disableMcp: input.toolPolicy.mcp === "disabled",
       isMcpTool: name => options?.isMcpTool ? options.isMcpTool(name) : name.startsWith("mcp__"),
@@ -71,7 +71,7 @@ export async function launchCodeCli({ entry, native = false, enforceMaxTurns = f
       await writeFile(target, Buffer.from(media.data, "base64"), { mode: 0o600 });
       files.push(target);
     }
-    options = await configure({ ...input, executable, servers: resources.servers, home, endpoint: relay.endpoint, env, files });
+    options = await configure({ ...input, executable, servers: resources.servers, home, endpoint: relay?.endpoint, env, files });
     if (input.toolPolicy.skills !== "disabled") {
       await stageSkills(input.skillsDirectories, options.skillsDir ?? join(home, ".agents", "skills"));
     }
@@ -90,7 +90,7 @@ export async function launchCodeCli({ entry, native = false, enforceMaxTurns = f
     });
     try {
       const result = await run({ child, exited, options, input, home });
-      emit({ type: "evaluator.result", ...result, usage: result.usage?.inputTokens === undefined ? relay.usage() : result.usage });
+      emit({ type: "evaluator.result", ...result, usage: result.usage?.inputTokens === undefined ? (relay?.usage() ?? {}) : result.usage });
     } finally {
       child.stdin.destroy();
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");

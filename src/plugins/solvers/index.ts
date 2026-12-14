@@ -55,14 +55,20 @@ function inspectBuiltin(kind: "builtin" | "remote") {
   return async (): Promise<SolverRuntimeInspection> => ({ source: "default", kind, status: "recognized" });
 }
 
+function subscriptionArgs<T extends AgentLimits>(runtime: PluginFactoryContext, config: T) {
+  const bound = runtime.nativeSolver ?? bindSolverService(runtime);
+  const { maxTokens, contextWindow, ...options } = config;
+  return [{ ...bound, model: modelWithLimits(bound.model, config) }, options] as const;
+}
+
 export function apply(ctx: Context): void {
   for (const name of ["qwencode", "kimicode", "minimaxcode", "opencode"] as const) {
     registerNativeSolver(ctx, name, value => parseNativeCodeConfig(name, value),
-      (config, runtime, provider) => new NativeCodeSolver(name, ...solverArgs(runtime, config), provider));
+      (config, runtime, provider) => new NativeCodeSolver(name, ...subscriptionArgs(runtime, config), provider));
   }
-  registerNativeSolver(ctx, "claudecode", parseClaudeCodeConfig, (config, runtime, provider) => new ClaudeCodeSolver(...solverArgs(runtime, config), provider));
-  registerNativeSolver(ctx, "codex", parseCodexConfig, (config, runtime, provider) => new CodexSolver(...solverArgs(runtime, config), provider));
-  registerNativeSolver(ctx, "zcode", parseZCodeConfig, (config, runtime, provider) => new ZCodeSolver(...solverArgs(runtime, config), provider));
+  registerNativeSolver(ctx, "claudecode", parseClaudeCodeConfig, (config, runtime, provider) => new ClaudeCodeSolver(...subscriptionArgs(runtime, config), provider));
+  registerNativeSolver(ctx, "codex", parseCodexConfig, (config, runtime, provider) => new CodexSolver(...subscriptionArgs(runtime, config), provider));
+  registerNativeSolver(ctx, "zcode", parseZCodeConfig, (config, runtime, provider) => new ZCodeSolver(...subscriptionArgs(runtime, config), provider));
   registerNativeSolver(ctx, "trae", parseTraeConfig, (config, runtime, provider) => new TraeSolver(...solverArgs(runtime, config), provider));
   registerNativeSolver(ctx, "codebuddy", parseCodeBuddyConfig, (config, runtime, provider) => new CodeBuddySolver(...solverArgs(runtime, config), provider));
   ctx.evaluator.register("solver", "choice-logprobs", parseChoiceLogprobsConfig, (config, runtime) => {

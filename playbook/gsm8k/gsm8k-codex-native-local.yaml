@@ -1,0 +1,14 @@
+services:
+  default:
+    auth: native
+    model: ${CODEX_MODEL}
+
+benchmark:
+  name: gsm8k
+  solver:
+    name: codex
+
+environment: local
+
+run:
+  maxTasks: 1

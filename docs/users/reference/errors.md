@@ -72,7 +72,8 @@ CLI exits:`0` completed including wrong answers/valid agent timeouts;`1` runtime
 | `SOLVER_RESULT_INCOMPLETE` | Agent turn incomplete | Invalid; only explicit network evidence qualifies recovery |
 | `SOLVER_OUTPUT_LIMIT` | Token-truncated output | Invalid, no recovery; retain harness truncation error |
 | `MODEL_RATE_LIMIT` | HTTP 429/throttling | NETWORK_FAILURE only when explicitly recoverable; no recovery without evidence |
-| `MODEL_AUTH_FAILED` | Model401/403 | Abort run |
+| `MODEL_AUTH_FAILED` | Authentication failed, including expired logins and generic HTTP 401/403 | Abort run |
+| `MODEL_ACCESS_DENIED` | Provider explicitly refuses the selected model for this account | Abort run |
 | `MODEL_QUOTA_EXHAUSTED` | Exhausted quota | Abort run |
 | `MODEL_UPSTREAM_TIMEOUT` | Request/stream timeout | NETWORK_FAILURE for explicit transport timeout; ordinary budgets ineligible |
 | `MODEL_UNAVAILABLE` | Connection/5xx | NETWORK_FAILURE for explicit transient networking; no recovery without evidence |
