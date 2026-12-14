@@ -290,10 +290,10 @@ export class KernelBenchmark implements Benchmark {
       return verdict;
     }
     const replayVerdict = (raw: unknown) => kernelFullCallVerdict(raw, {
-        caseId: String(request.caseId), seed: this.config.seeds[0]!, warmup: this.config.warmup, repeat: this.config.repeat,
-        atol: this.config.atol, rtol: this.config.rtol, candidateSha256: String(request.candidateSha256),
-        referenceKind: String(request.referenceKind), replaySha256: expectNonEmptyString(hashes[String(request.replay)], "replay source hash"),
-      }, request);
+      caseId: String(request.caseId), seed: this.config.seeds[0]!, warmup: this.config.warmup, repeat: this.config.repeat,
+      atol: this.config.atol, rtol: this.config.rtol, candidateSha256: String(request.candidateSha256),
+      referenceKind: String(request.referenceKind), replaySha256: expectNonEmptyString(hashes[String(request.replay)], "replay source hash"),
+    }, request);
     if (this.config.operation === "full-call") return replayVerdict(value);
     if (this.config.operation === "bench")
       return kernelBenchVerdict(value, String(request.candidateSha256), String(request.referenceKind));
@@ -305,7 +305,7 @@ export class KernelBenchmark implements Benchmark {
     const recorded = replayVerdict(await this.backend.execute({ ...request, operation: "full-call" }, session, active));
     if (!strict.details || typeof strict.details !== "object" || Array.isArray(strict.details))
       throw new Error("Missing strict evidence");
-    // 严格验收的单场景耗时仅供诊断。录制调用没有同口径的参考耗时。
+    // Keep strict timing for diagnostics. Its single-case reference cannot establish a replay speedup.
     const { assessment, hotspots, profiling, profilingRequested, ...strictTiming } = strict.details;
     const replay = recorded.details;
     return { ...recorded, details: {

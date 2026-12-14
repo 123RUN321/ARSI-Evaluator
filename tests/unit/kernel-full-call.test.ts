@@ -67,9 +67,9 @@ test("paired timing checks ordered windows, identity, layout coverage and indepe
   const layoutTrace = { status: "completed", sha256: "f".repeat(64) };
   const traced = [{ ...layouts[0], deviceTrace: { durationUs: 6, aiv_vec_ratio: 0.75 } }];
   expect(check({ layoutTrace, layouts: traced })).toMatchObject({ details: { fullCall: { layoutTrace, layouts: traced } } });
-  expect(check({ layoutTrace: {status:"unavailable",reason:"profiler-setup"} }).passed).toBe(true);
-  expect(check({ layouts:undefined, layoutUnavailable:"unsupported-layout" }).passed).toBe(true);
-  expect(() => check({ layoutUnavailable:"unsupported-layout" })).toThrow();
+  expect(check({ layoutTrace: { status: "unavailable", reason: "profiler-setup" } }).passed).toBe(true);
+  expect(check({ layouts: undefined, layoutUnavailable: "unsupported-layout" }).passed).toBe(true);
+  expect(() => check({ layoutUnavailable: "unsupported-layout" })).toThrow();
   expect(() => check({ layoutTrace })).toThrow();
   expect(() => check({ layouts: traced })).toThrow();
   expect(() => check({ layoutTrace, layouts: [{ ...layouts[0], deviceTrace: { durationUs: -1 } }] })).toThrow();
@@ -134,7 +134,7 @@ test.each([false, true])("recorded evaluate reports replay correctness and timin
     expect(renderKernelTables(summary).join("\n")).toContain("录制");
     const details = verdict.details;
     if (!details || typeof details !== "object" || Array.isArray(details)) throw new Error("Missing evaluation details");
-    // 旧快照保留单场景的顶层计时和状态，离线重建也应以录制回执为准。
+    // Older snapshots store single-case results at the top level. Offline reports must use the replay verdict.
     expect(await compute({ ...verdict, details: { protocol: "kernel-v1", operation: "evaluate", ...identity,
       status: "passed", error: "", timingScope: "all-device-kernels", candidateMs: 8, referenceMs: 16, speedup: 2,
       recordedTiming: details.recordedTiming ?? null } })).toEqual(summary);
@@ -143,8 +143,8 @@ test.each([false, true])("recorded evaluate reports replay correctness and timin
 
 test("SDK exposes recorded timing without enabling it for older manifests", async () => {
   const { parseKernelRecordedTiming } = await import("../../src/index.js");
-  expect(parseKernelRecordedTiming({profileLayouts: false})).toEqual({profileLayouts: false});
-  expect(() => parseKernelRecordedTiming({profileLayouts: "false"})).toThrow();
+  expect(parseKernelRecordedTiming({ profileLayouts: false })).toEqual({ profileLayouts: false });
+  expect(() => parseKernelRecordedTiming({ profileLayouts: "false" })).toThrow();
 });
 
 test("recorded comparisons require an isolated source outside the editable tree", () => {
@@ -152,8 +152,8 @@ test("recorded comparisons require an isolated source outside the editable tree"
     problem: "problem.py", referenceKind: "pytorch", replay: "replay.py" };
   const parse = (source: string) => parseKernelManifest({ tasks: [{ ...task, recordedTiming: {
     profileLayouts: false, incumbent: { source, measurementRef: "m", candidateRef: "c" } } }] });
-  expect(() => parseKernelManifest({ tasks: [{...task, files:["src/helpers.py"],
-    recordedTiming:{profileLayouts:false}}] })).toThrow(/single candidate/);
+  expect(() => parseKernelManifest({ tasks: [{ ...task, files: ["src/helpers.py"],
+    recordedTiming: { profileLayouts: false } }] })).toThrow(/single candidate/);
   expect(parse("incumbent.py")[0]?.recordedTiming?.incumbent?.candidateRef).toBe("c");
   for (const path of ["src/kernel.py", "problem.py", "../outside", "replay.py"]) expect(() => parse(path)).toThrow();
 });

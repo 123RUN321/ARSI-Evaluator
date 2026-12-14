@@ -83,7 +83,7 @@ export function recordedEvidence(result: Record<string, unknown>, ids: string[],
       if (key.length > 256 || layoutKeys.has(key)) invalid("layout key");
       layoutKeys.add(key);
       if (!Array.isArray(row.invocationIds) || !row.invocationIds.length) invalid("layout IDs");
-      // 同一布局可在录制序列中多次出现，组内必须保留原始相对顺序。
+      // Calls with the same layout may be interleaved. Preserve their relative order within each group.
       let previous = -1;
       const invocationIds = row.invocationIds.map(rawId => {
         const id = expectNonEmptyString(rawId, "layout invocation");

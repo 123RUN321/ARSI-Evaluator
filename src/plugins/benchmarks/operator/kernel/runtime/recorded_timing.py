@@ -1,5 +1,5 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
-"""录制调用的交错计时和独立布局诊断。"""
+"""Interleave replay timing and collect layout diagnostics separately."""
 
 import csv
 import hashlib
@@ -61,7 +61,7 @@ def _diagnose(torch, groups, warmup, repeat, positive):
 
 
 def _trace_rows(data, trace, matches, count):
-    """只接受同一流、顺序可辨且与各代表调用一一对应的设备记录。"""
+    """Require one unambiguous kernel launch per representative, in order on a single stream."""
     from timing_evidence import associate_steps
 
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), strict=True)
@@ -70,7 +70,7 @@ def _trace_rows(data, trace, matches, count):
     records = list(reader)
     if any(None in row or None in row.values() for row in records):
         raise ValueError("Incomplete profiler row")
-    # 先关联全部设备行以排除复位，再取原始 CSV 的可选指标。无法唯一定位时不按时间猜测。
+    # Use flow records to exclude resets before looking up optional counters by stream and timestamp.
     launches = associate_steps(records, trace, count, prepared=True)
     raw = {(row["Stream ID"].strip(), float(row["Start Time(us)"])): row for row in records}
     if len(raw) != len(records) or any(not math.isfinite(start) for _, start in raw):
@@ -105,9 +105,9 @@ def _trace_rows(data, trace, matches, count):
 
 
 def _profile(torch, layouts, units, matches, directory):
-    """计时完成后才按代表顺序采集一次设备轨迹，缺失证据不参与选优。"""
+    """Trace representatives in order after timing so profiling cannot affect the score."""
     callbacks = {unit[0]: unit[1:3] for unit in units}
-    # 仅对采集能力缺失降级。进入采集窗口后的设备错误必须向上传递。
+    # Missing profiler support leaves the timing valid. Device errors during capture must propagate.
     try:
         from torch_npu import profiler
 
@@ -130,7 +130,7 @@ def _profile(torch, layouts, units, matches, directory):
             return {"status": "unavailable", "reason": "profiler-setup"}
         for layout in layouts:
             reset, invoke = callbacks[layout["representative"]]
-            # 分离复位与实际调用的启动流，避免一组多发、另一组漏发时总数仍吻合。
+            # Separate reset and invocation steps so an extra launch cannot mask a missing one in another layout.
             reset()
             torch.npu.synchronize()
             prof.step()
@@ -155,7 +155,7 @@ def _incumbent(spec, adapter, problem, case, load, directory, torch):
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != spec["sha256"]:
         raise ValueError("Incumbent source digest mismatch")
-    # 两个共享库不能以相同的全局入口执行，否则可能测到同一实现。
+    # Shared symbols could resolve both entry points to the same implementation.
     source = adapter.isolate_incumbent(raw.decode("utf-8"))
     if not isinstance(source, str) or not source.strip() or source.encode() == raw:
         raise ValueError("Replay adapter must isolate incumbent symbols")
@@ -175,7 +175,7 @@ def _incumbent(spec, adapter, problem, case, load, directory, torch):
 
 
 def measure(options, torch, units, adapter, problem, case, load, positive, profile_root=Path(".")):
-    """只有当前版本和候选各自的全量精度检查通过后才进入交错测量。"""
+    """Start paired timing only after both implementations pass every recorded precision check."""
     spec = options.get("incumbent")
     with tempfile.TemporaryDirectory() as directory:
         arms = {"B": units}
