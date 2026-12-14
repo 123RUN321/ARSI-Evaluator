@@ -92,8 +92,7 @@ export async function prepareHermes(
     ...systemEnv,
     ...hermesToolEnvironment(runtime.root),
     // agent-bundle install enables plugins by spawning `hermes` from PATH, so the
-    // provisioned launcher dir (materialized by setup-hermes.sh --runtime-only into
-    // hermes-agent/.hermes/bin — v0.21.6 has no venv/bin/hermes) must precede it.
+    // prepared launcher must precede any host installation.
     PATH: `${path(runtime.root, "hermes-agent", ".hermes", "bin")}${local ? delimiter : ":"}${hostPath}`,
     // v0.21.6 plugin deps are installed by `hermes plugins enable` via PM `uv sync --frozen` against
     // the checkout's uv.lock (URLs pinned to files.pythonhosted.org). PIP_INDEX_URL is a no-op for
@@ -199,7 +198,7 @@ export async function prepareHermes(
         return start(
           {
             executable: "bash",
-            args: [local ? path(runtime.root, "hermes-agent", "scripts", "run-in-hermes-env") : path(runtime.root, "hermes", "run-provisioned.sh"), "python",
+            args: [path(runtime.root, "hermes", "run-provisioned.sh"), "python",
               path(runtime.root, "hermes", "runner.py"), path(runtime.root, "hermes-agent"),
               "-z", input.prompt, "--usage-file", runtimeUsageFile, "--in", session.workdir, "-m", preparation.model.name,
               ...(preparation.model.reasoningEffort === undefined ? [] : ["--reasoning", preparation.model.reasoningEffort])],

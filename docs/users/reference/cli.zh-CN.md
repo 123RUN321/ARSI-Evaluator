@@ -19,7 +19,7 @@
 | `arsi-evaluator benchmark list` | 列出已注册 Benchmark 的版本、默认版本和场景。用 `--json` 输出结构化数据。 | `--json`, `--patch <path>` |
 | `arsi-evaluator benchmark info <name>` | 查看指定 Benchmark 的详情及各版本解析后的设置。 | `--patch <path>` |
 | `arsi-evaluator init --benchmark <name> --output <yaml>` | 从指定 Benchmark 的默认配置生成实验 YAML。目标文件已存在时保留原文件。 | `--patch <path>` |
-| `arsi-evaluator inspect <yaml>` | 显示解析后的实验配置与网络设置。该命令跳过下载和网络探测。 | `--patch <path>`, `--network <yaml>` |
+| `arsi-evaluator inspect <yaml>` | 显示解析后的实验配置、网络设置和 `solverRuntime`。无法识别所选来源时输出诊断并返回 `2`。默认离线显示 `latest`，预热和新实验各自查询实际版本。 | `--patch <path>`, `--network <yaml>` |
 
 ## 准备环境与清理镜像
 
@@ -33,7 +33,10 @@
 
 | 完整命令 | 用途 | 可选参数 |
 | --- | --- | --- |
-| `arsi-evaluator run <yaml>` | 执行评测并保存结果。 | `--patch <path>`, `--network <yaml>`, `--progress <mode>`, `--task-ids-file <json>`, `--model <name>`, `--endpoint <url>`, `--api-key <key>`, `--api-key-env <name>` |
+| `arsi-evaluator login <harness>` | 复用或启动[官方登录](../native-auth.zh-CN.md)。 | `--source system\|managed`, `--environment local\|docker` |
+| `arsi-evaluator auth status [harness]` | 检查 CLI 版本和两种环境的可用登录来源。 | `--json` |
+| `arsi-evaluator logout <harness>` | 删除本机独立登录，保留原系统账户。 | — |
+| `arsi-evaluator run <yaml>` | 执行评测并保存结果。 | `--patch <path>`, `--network <yaml>`, `--progress <mode>`, `--task-ids-file <json>`, `--model <name>`, `--endpoint <url>`, `--api-key <key>`, `--api-key-env <name>`, `--allow-native-auth-in-docker` |
 | `arsi-evaluator run <yaml> --dry-run` | 解析数据集并列出所选任务 ID，必要时会下载数据集。 | 见 `run` 一行 |
 | `arsi-evaluator run <yaml> --resume [run-id]` | 续跑已有评测。省略 ID 时自动选择可续跑的 Run。 | 见 `run` 一行 |
 | `arsi-evaluator run <yaml> --tracer [url]` | 运行评测并将 Attempt 证据同步到 Tracer。传入 URL 可指定本次使用的 Collector 地址。 | 见 `run` 一行 |
@@ -41,6 +44,8 @@
 | `arsi-evaluator report <run-dir>` | 从已保存结果离线重建指标和 `report.md`，无需模型 API key。 | — |
 
 `--dry-run` 与 `--resume` 互斥。 [网络补测条件](../network-retry.zh-CN.md#命令)
+
+`inspect` 和 `run --dry-run` 离线识别显式来源，不执行自定义构建。`protocol: pending` 表示运行前还需探测。支持预热的 Benchmark 可用 `warmup` 验证安装。`run --resume` 会核对当前来源，若出现 `SOURCE_CHANGED`，请还原原始输入或新建实验。`retry` 对符合条件的失败任务读取原运行保留的快照和锁。详见 [Solver 配置](../solvers.zh-CN.md)。
 
 ## Tracer
 

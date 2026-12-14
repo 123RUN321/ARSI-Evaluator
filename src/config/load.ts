@@ -1,4 +1,5 @@
 import { validateExperiment } from "./experiment-mode.js";
+import { gatewayUrl, LOCAL_MAGPIE_AUTH, MAGPIE_APP_ID } from "./model-gateway.js";
 import { loadNetworkConfig } from "./network.js";
 import { storedNetworkTemplate, restoreNetworkTemplate } from "./network-schema.js";
 import { readFile } from "node:fs/promises";
@@ -89,7 +90,7 @@ function persistedConfig(experiment: EffectiveConfig, references: Record<string,
   const services = Object.fromEntries(
     Object.entries(experiment.services).map(([name, model]) => [
       name,
-      { ...model, apiKey: references[name] ?? "[unresolved]" },
+      model.nativeAuth ? model : { ...model, apiKey: references[name] ?? "[unresolved]" },
     ]),
   );
   const value = { ...experiment, services };
@@ -100,7 +101,7 @@ function persistedConfig(experiment: EffectiveConfig, references: Record<string,
     const redactedService = expectRecord(redactedServices[name], `persisted configuration.services.${name}`);
     redactedServices[name] = {
       ...redactedService,
-      apiKey: references[name] ?? "[unresolved]",
+      ...(model.nativeAuth ? { nativeAuth: model.nativeAuth } : { apiKey: references[name] ?? "[unresolved]" }),
       ...(model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens }),
     };
   }
@@ -126,6 +127,17 @@ function resolveServiceAuth(
 ): { model: ModelConfig; auth: RuntimeAuth | null; reference: string } {
   if (model.apiKey !== undefined && model.apiKeyEnv !== undefined) {
     throw new TypeError(`${path}.apiKey and ${path}.apiKeyEnv cannot be used together`);
+  }
+  if (model.apiKey === LOCAL_MAGPIE_AUTH) {
+    const parsed = parseModel(expandVariables(model, env, path) as Record<string, unknown>);
+    // Recheck after CLI overrides and when reloading a saved experiment.
+    const endpoint = expectNonEmptyString(parsed.endpoint, `${path}.endpoint`);
+    const origin = gatewayUrl(endpoint.replace(/\/v1\/?$/u, ""), `${path}.endpoint`, true);
+    const expected = parsed.api === "anthropic-messages" ? origin : origin + "/v1";
+    if (endpoint.replace(/\/$/u, "") !== expected) {
+      throw new TypeError(`${path}.endpoint must use ${expected} for ${parsed.api}`);
+    }
+    return { model: parsed, auth: { value: MAGPIE_APP_ID, reference: null }, reference: LOCAL_MAGPIE_AUTH };
   }
   const sourceReference = authReference(model);
   const referenced = typeof model.apiKey === "string" ? /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u.exec(model.apiKey)?.[1] : undefined;
@@ -190,6 +202,10 @@ export async function readConfig(
     if (target.inline) origins.target = "inline target";
     if (target.name) origins.target = `target ${target.name} in ${target.path}`;
     const loaded = loadResolvedConfig(normalized, absolutePath, overrides, env, options, origins, registry);
+    if (user.gateways) {
+      loaded.serviceGateways = Object.fromEntries(Object.entries(user.services).flatMap(([name, service]) =>
+        service.gateway === undefined ? [] : [[name, service.gateway]]));
+    }
     if (target.inline || source.mode === "operator") {
       const document = { ...source, output: loaded.experiment.output, ...(target.inline ? { target: structuredClone(target.inline) } : {}) };
       if (document.target && loaded.experiment.solver.service) {
@@ -262,16 +278,36 @@ function loadResolvedConfig(
   const auths: Record<string, RuntimeAuth> = {};
   const references: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawServices)) {
-    const binding = resolveServiceAuth(expectRecord(value, `services.${name}`), variables, `services.${name}`,
+    const raw = expectRecord(value, `services.${name}`);
+    if (raw.nativeAuth !== undefined) {
+      services[name] = parseModel(expectRecord(expandVariables(raw, variables, `services.${name}`), "native service"));
+      continue;
+    }
+    const binding = resolveServiceAuth(raw, variables, `services.${name}`,
       name === solverService || name === verifierService || name === judgeService, options.allowMissingAuth === true);
     services[name] = binding.model;
     references[name] = binding.reference;
     if (binding.auth) auths[name] = binding.auth;
   }
-  if (solverService !== undefined && !auths[solverService]) throw new TypeError(`solver service ${solverService} has no credentials`);
+  if (solverService !== undefined && !services[solverService]?.nativeAuth && !auths[solverService]) throw new TypeError(`solver service ${solverService} has no credentials`);
   const { services: _services, ...publicConfig } = normalized;
   const expanded = expectRecord(expandVariables(publicConfig, variables), "configuration");
   const experiment = parseEffectiveConfig({ ...expanded, services });
+  for (const [name, model] of Object.entries(services)) {
+    if (!model.nativeAuth) continue;
+    const solver = experiment.solver.name;
+    if (name !== solverService || !["codex", "claudecode", "kimicode", "zcode"].includes(solver) ||
+        (experiment.mode ?? "harness") !== "harness" || deployment || experiment.scheduler.name !== "local" ||
+        !["local", "docker"].includes(experiment.environment.name))
+      throw new TypeError("Native authentication requires a supported Harness solver with local scheduling and Local or Docker execution");
+    const policy = experiment.solver.config;
+    if (policy.runtime !== undefined && !Object.hasOwn(expectRecord(policy.runtime, "benchmark.solver.config.runtime"), "version"))
+      throw new TypeError("Native authentication requires an official CLI release. Set benchmark.solver.config.runtime.version or omit runtime.");
+    if (model.retry || (solver === "codex" && (model.maxTokens || policy.maxTokens || policy.tools === "none")) ||
+        (["kimicode", "zcode"].includes(solver) && (model.maxTokens || policy.maxTokens || model.contextWindow || policy.contextWindow || policy.tools === "none")) ||
+        (solver === "claudecode" && model.reasoningEffort === "minimal"))
+      throw new TypeError(`${solver} native authentication cannot enforce the requested retry, token, effort or tool limits`);
+  }
   const nativeArgs = experiment.benchmark.config.nativeArgs;
   if (Array.isArray(nativeArgs) && nativeArgs.some(arg => typeof arg === "string" && Object.values(auths).some(auth => auth.value.length >= 4 && arg.includes(auth.value))))
     throw new TypeError("benchmark.workload.args contains service credentials; use the target service binding");

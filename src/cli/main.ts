@@ -186,6 +186,16 @@ async function runCliCommand(
     io.out(command.text);
     return command.exitCode ?? 0;
   }
+  if (command.kind === "native-auth") {
+    try {
+      const { nativeAuthCommand } = await import("../application/native-auth.js");
+      io.out(await nativeAuthCommand(command, signal));
+      return 0;
+    } catch (error) {
+      failure(error);
+      return signal.aborted ? 130 : 2;
+    }
+  }
   if (command.kind === "plugin") {
     const label = command.plugin.name;
     // Plugin operations are infrastructure failures, so they must not use the task-oriented error taxonomy
@@ -276,12 +286,12 @@ async function runCliCommand(
     secrets.push(command.overrides.apiKey ?? "", process.env[command.overrides.apiKeyEnv ?? ""] ?? "");
     try {
       const { inspectExperiment } = await import("../application/inspection.js");
-      const result = await inspectExperiment({ ...command, onLoaded: config => secrets.push(...loadedConfigSecrets(config)) });
+      const result = await inspectExperiment({ ...command, signal, onLoaded: config => secrets.push(...loadedConfigSecrets(config)) });
       io.out(JSON.stringify(result.document, null, 2));
       if (result.runtimeCredentials)
         io.error("Runtime credentials were replaced with an EVALUATOR_API_KEY environment reference. Provide credentials through that variable or the CLI when running the exported configuration.");
-      return 0;
-    } catch (error) { failure(error); return 2; }
+      return result.exitCode;
+    } catch (error) { failure(error); return signal.aborted ? 130 : 2; }
   }
   if (command.kind === "dry-run") {
     secrets.push(command.overrides.apiKey ?? "", process.env[command.overrides.apiKeyEnv ?? ""] ?? "", process.env.MODEL_API_KEY ?? "", process.env.JUDGE_MODEL_API_KEY ?? "");
@@ -321,6 +331,7 @@ async function runCliCommand(
   catch (error) { failure(error); return signal.aborted ? 130 : 2; }
   const outcome = await executeExperiment({ ...networkOptions, configPath: command.file, overrides: command.overrides, signal,
     ...(command.patchPath === undefined ? {} : { patchPath: command.patchPath }),
+    ...(command.allowNativeAuthInDocker ? { allowNativeAuthInDocker: true } : {}),
     ...(command.resume === undefined ? {} : { resume: command.resume === null ? true : command.resume }),
     ...(taskIds === undefined ? {} : { taskIds }),
     ...(execution === undefined ? {} : { execution }),

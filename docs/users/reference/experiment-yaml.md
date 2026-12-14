@@ -15,6 +15,7 @@ For inference, control load with `benchmark.concurrency`. Task filters, `run.max
 | `mode` | harness, infer-engine, operator | Optional, defaults to harness | Select task evaluation, inference load testing or local operator evaluation. |
 | `hardware` | enum | Optional, framework `npu` | Select `npu` or `gpu` for the experiment. Hardware support depends on the selected components. |
 | `target` | string / object | Required for infer-engine | Named or inline service and load settings. Data-only jobs can supply just load. |
+| `gateways` | mapping | Optional in harness mode | Declare [shared model gateways](../gateways.md) by name. |
 | `services` | mapping | Required for harness | Bind model services by name. |
 | `benchmark` | string or object | Required | Benchmark name or an object with version, scenario, and component selections. |
 | `environment` | string or object | Optional, framework `docker` | Select the task execution environment. |
@@ -32,9 +33,14 @@ For inference, control load with `benchmark.concurrency`. Task filters, `run.max
 | --- | --- | --- | --- |
 | `services.<name>` | object | Required for each declared service | Use letters, digits, underscores, and hyphens for the name, beginning with a letter or underscore. |
 | `services.<name>.model` | non-empty string | Required | Model identifier sent to the service. |
-| `services.<name>.base_url` | non-empty string | Required | Base endpoint for model requests. Use a URL compatible with the selected protocol. |
-| `services.<name>.api_key` | environment reference string | Required for a bound service at execution unless supplied by a supported CLI override | In YAML, use a complete reference such as `${MODEL_API_KEY}`. CLI key overrides target the Solver service. `inspect` accepts missing credentials. |
-| `services.<name>.api` | enum | Optional, `openai-completions` | Accepts `openai-completions`, `openai-responses`, `anthropic-messages`, or `google-generative-ai`. Adapter support varies. |
+| `gateways.<name>.type` | enum | Required per gateway | `magpie`. |
+| `gateways.<name>.url` | string | Default `http://127.0.0.1:3425` | Gateway origin without the API path. |
+| `gateways.<name>.api_key` | environment reference | Required off loopback | Example `${MAGPIE_KEY}`. |
+| `services.<name>.auth` | string or object | Optional | [Native subscription login](../native-auth.md) supports `native` or `{ mode: native, source: system }` / `managed`. Solver only. Omit gateway, URL, key, API and provider. |
+| `services.<name>.gateway` | string | Optional | Gateway name. Mutually exclusive with service-level `base_url`, `api_key` and `provider`. |
+| `services.<name>.base_url` | non-empty string | Required for direct services | Base endpoint for model requests. Use a URL compatible with the selected protocol. |
+| `services.<name>.api_key` | environment reference string | Required for a direct service at execution unless supplied by a supported CLI override | In YAML, use a complete reference such as `${MODEL_API_KEY}`. CLI key overrides target the Solver service. `inspect` accepts missing credentials. |
+| `services.<name>.api` | enum | Direct default `openai-completions`, gateway default depends on the solver | Accepts `openai-completions`, `openai-responses`, `anthropic-messages`, or `google-generative-ai`. Adapter support varies. |
 | `services.<name>.provider` | enum | Optional, unset | Accepts `amazon-bedrock`, `anthropic`, `azure-openai`, `deepseek`, `google`, `groq`, `mistral`, `openai`, or `xai`. |
 | `services.<name>.maxTokens` | positive integer | Optional, unset | Output token limit for adapters that consume it. Omission leaves the limit to the adapter or service. |
 | `services.<name>.contextWindow` | positive integer | Optional, unset | Model context window in tokens for adapters that consume it. |

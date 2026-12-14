@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { ContainerPlatform, RuntimeInstallation, RuntimeLocation } from "../../core/contracts/environment.js";
+import { EvaluatorError } from "../../core/errors/evaluator-error.js";
 import { EVALUATOR_NODE_EXECUTABLE } from "./runtime-contract.js";
 import { copyRuntimeInventory, runtimeInventory } from "../runtime-installation/install.js";
 
@@ -41,6 +42,11 @@ for (const command of [...manifest.commands, ...manifest.probes]) {
 `;
 /** The install stage uses only the pinned Node image and the solver inventory. */
 export async function prepareSolverLayer(installation: RuntimeInstallation, platform: ContainerPlatform, signal: AbortSignal) {
+  if (installation.dockerPlatform && installation.dockerPlatform !== platform)
+    throw new EvaluatorError("ENV_ARCH_UNSUPPORTED", `Solver artifact requires ${installation.dockerPlatform}; Docker target is ${platform}`);
+  const tools = installation.dockerPackages ?? [];
+  if (!tools.every(tool => /^[a-z0-9][a-z0-9+.\-]*$/u.test(tool)))
+    throw new TypeError("Invalid solver build package");
   const inventory = await runtimeInventory(installation, platform, signal);
   const packageMirror = await readFile(new URL("../network/package-mirror.mjs", import.meta.url), { signal });
   const installerSource = installer + "// Package mirror: " + createHash("sha256").update(packageMirror).digest("hex") + "\n";
@@ -49,7 +55,11 @@ export async function prepareSolverLayer(installation: RuntimeInstallation, plat
     installer: installerSource,
     runtime: { root, stateRoot: `${root}/state`, persistent: false, identity: inventory.identity } satisfies RuntimeLocation,
     installStage: [
-      "FROM evaluator_node AS solver_runtime",
+      ...(tools.length ? [
+        "FROM evaluator_node AS solver_builder",
+        `RUN apt-get update && apt-get install -y --no-install-recommends ${tools.join(" ")} && rm -rf /var/lib/apt/lists/*`,
+        "FROM solver_builder AS solver_runtime",
+      ] : ["FROM evaluator_node AS solver_runtime"]),
       `COPY inputs/ ${root}/`,
       "COPY install-runtime.mjs /opt/evaluator/install-runtime.mjs",
       "COPY package-mirror.mjs /opt/evaluator/package-mirror.mjs",

@@ -53,7 +53,7 @@ test("explicit Ray Client configuration still selects the Ray Client scheduler",
     concurrency: 1,
     collector: { certFile: "cert.pem", keyFile: "key.pem" },
   };
-  const components = await bootstrap(loaded, dirname(playbook("deepswe-ray.yaml")));
+  const components = await bootstrap(loaded, dirname(playbook("deepswe-ray.yaml")), undefined, undefined, undefined, { prepareRuntime: false });
   try {
     expect(components.scheduler).toBeInstanceOf(RayScheduler);
   } finally {

@@ -3,7 +3,21 @@ import { pathToFileURL } from "node:url";
 import { mkdir, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+
+async function loadSdk(moduleBase) {
+  const require = createRequire(moduleBase);
+  const { DeepSeekHarness } = await import(pathToFileURL(require.resolve("@deepseek-ai/dsh-sdk-client")).href);
+  const { lastAssistantStreamChunk } = await import(pathToFileURL(require.resolve("@deepseek-ai/dsh-llm/assistant-stream")).href);
+  if (typeof DeepSeekHarness !== "function" || typeof lastAssistantStreamChunk !== "function")
+    throw new Error("DSH multimodal SDK exports are missing");
+  return { DeepSeekHarness, lastAssistantStreamChunk };
+}
+
+if (process.argv[2] === "--probe") {
+  await loadSdk(resolve(process.argv[3]));
+  process.exit(0);
+}
 
 const chunks = [];
 let inputBytes = 0;
@@ -86,9 +100,7 @@ const record = (type, data) => {
 };
 record("start", { harness: "dsh", inputModalities: ["text", "image"], tools: "installed profile" });
 try {
-  const require = createRequire(input.moduleBase);
-  const { DeepSeekHarness } = await import(pathToFileURL(require.resolve("@deepseek-ai/dsh-sdk-client")).href);
-  const { lastAssistantStreamChunk } = await import(pathToFileURL(require.resolve("@deepseek-ai/dsh-llm/assistant-stream")).href);
+  const { DeepSeekHarness, lastAssistantStreamChunk } = await loadSdk(input.moduleBase);
   harness = new DeepSeekHarness({ dshBin: input.dsh, dshHome: input.home, profile: input.profile,
     patches: input.patches, cwd: input.workdir, processCwd: input.workdir,
     provider: input.provider, model: input.model,

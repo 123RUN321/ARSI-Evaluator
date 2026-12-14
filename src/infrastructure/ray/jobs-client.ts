@@ -2,11 +2,14 @@ import type { JobsConfig } from "../../config/jobs.js";
 import { retryNetworkOperation } from "../network/retry.js";
 import { request } from "node:https";
 import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expectRecord, expectNonEmptyString, expectPositiveInteger, rejectUnknown } from "../../core/validation/input.js";
 import type { ProgressListener } from "../../core/progress/progress.js";
 import { parseProgressSnapshot } from "../../core/progress/progress-wire.js";
+import { solverArchiveRequest, type RuntimePayload } from "./solver-runtime-input.js";
 
 export class JobsClient {
   constructor(
@@ -14,6 +17,15 @@ export class JobsClient {
     private readonly ca: Buffer,
     private readonly token: string,
   ) {}
+  async uploadSolverRuntime(payload: RuntimePayload, signal: AbortSignal): Promise<void> {
+    await retryNetworkOperation(async () => {
+      const active = AbortSignal.any([signal, AbortSignal.timeout(300_000)]);
+      const { outgoing, response } = solverArchiveRequest(new URL(`/solver-runtime/${payload.digest}`, this.endpoint),
+        { method: "PUT", ca: this.ca, headers: { authorization: `Bearer ${this.token}`, "content-type": "application/octet-stream" } }, active);
+      const [, reply] = await Promise.all([pipeline(createReadStream(payload.file, { signal: active }), outgoing, { signal: active }), response]);
+      for await (const _ of reply) { /* Drain the acknowledgement. */ }
+    }, { signal, context: { phase: "prepare", component: "scheduler", operation: "solver-runtime-upload" } });
+  }
   static async create(
     config: JobsConfig,
     resolvePath: (path: string) => string,

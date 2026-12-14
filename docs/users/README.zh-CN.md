@@ -1,5 +1,7 @@
 # Evaluator 用户文档
 
+[原生订阅登录](native-auth.zh-CN.md)支持在 Local 和本机 Docker 使用 Codex、Claude Code、Kimi Code 和智谱 BigModel 官方认证。
+
 > [English](./README.md) | 中文
 
 先完成安装并跑通一个场景，再查通用操作。Benchmark 的版本、评分和限制在 `benchmarks/`，部署条件在 `deployment/`，故障处理在 `faq/`。
@@ -28,6 +30,7 @@
 | 操作目标 | 文档 |
 | --- | --- |
 | YAML、Profile、默认值与环境变量 | [配置指南](config.zh-CN.md) |
+| 共享模型网关与直连混用 | [Magpie 接入](gateways.zh-CN.md) |
 | 模型、Judge、SimpleAgent、AgentBundle 与 Dify | [Solver 与模型服务](solvers.zh-CN.md) |
 | 抽题、续跑、报告、轨迹与 DSH 完整工具输出 | [日常操作](usage.zh-CN.md) |
 | 在浏览器查看 Attempt 轨迹、性能指标和反馈 | [Tracer](tracer.zh-CN.md) |

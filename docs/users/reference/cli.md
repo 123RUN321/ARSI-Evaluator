@@ -19,7 +19,7 @@ Each row shows the full command. Replace placeholders such as `<yaml>` with actu
 | `arsi-evaluator benchmark list` | List registered benchmark versions, defaults, and scenarios. Use `--json` for structured output. | `--json`, `--patch <path>` |
 | `arsi-evaluator benchmark info <name>` | Show details and resolved settings for each version of the named benchmark. | `--patch <path>` |
 | `arsi-evaluator init --benchmark <name> --output <yaml>` | Generate an experiment YAML from benchmark defaults. Existing destination files are preserved. | `--patch <path>` |
-| `arsi-evaluator inspect <yaml>` | Print resolved experiment and network settings without downloading or probing network access. | `--patch <path>`, `--network <yaml>` |
+| `arsi-evaluator inspect <yaml>` | Print resolved experiment and network settings and the `solverRuntime` inspection. Unavailable sources produce a diagnostic and exit code `2`. Offline inspection reports `latest` by default. Warmup and new runs each resolve the release independently. | `--patch <path>`, `--network <yaml>` |
 
 ## Prepare the environment and clean up images
 
@@ -33,7 +33,10 @@ Each row shows the full command. Replace placeholders such as `<yaml>` with actu
 
 | Full command | What it does | Optional flags |
 | --- | --- | --- |
-| `arsi-evaluator run <yaml>` | Run an evaluation and save the results. | `--patch <path>`, `--network <yaml>`, `--progress <mode>`, `--task-ids-file <json>`, `--model <name>`, `--endpoint <url>`, `--api-key <key>`, `--api-key-env <name>` |
+| `arsi-evaluator login <harness>` | Reuse or start [official login](../native-auth.md). | `--source system\|managed`, `--environment local\|docker` |
+| `arsi-evaluator auth status [harness]` | Check CLI versions and available sources for Local and Docker. | `--json` |
+| `arsi-evaluator logout <harness>` | Remove local managed credentials only. | — |
+| `arsi-evaluator run <yaml>` | Run an evaluation and save the results. | `--patch <path>`, `--network <yaml>`, `--progress <mode>`, `--task-ids-file <json>`, `--model <name>`, `--endpoint <url>`, `--api-key <key>`, `--api-key-env <name>`, `--allow-native-auth-in-docker` |
 | `arsi-evaluator run <yaml> --dry-run` | Resolve the dataset and list the selected task IDs. The CLI may download the dataset as needed. | See the `run` row |
 | `arsi-evaluator run <yaml> --resume [run-id]` | Continue a saved run. Omit the ID to let the CLI select a resumable run. | See the `run` row |
 | `arsi-evaluator run <yaml> --tracer [url]` | Run an evaluation and mirror attempt evidence to Tracer. Pass a URL to use another Collector endpoint. | See the `run` row |
@@ -41,6 +44,8 @@ Each row shows the full command. Replace placeholders such as `<yaml>` with actu
 | `arsi-evaluator report <run-dir>` | Rebuild metrics and `report.md` offline from saved results without a model API key. | — |
 
 `--dry-run` and `--resume` are mutually exclusive. [Network retry eligibility](../network-retry.md#commands)
+
+`inspect` and `run --dry-run` check explicit sources offline without running custom builds. `protocol: pending` means installation checks are still required. Use `warmup` when supported by the benchmark. `run --resume` checks the current source. On `SOURCE_CHANGED` restore the original input or start a new run. `retry` reuses retained snapshots and locks for eligible failures. See [Solver configuration](../solvers.md).
 
 ## Tracer
 

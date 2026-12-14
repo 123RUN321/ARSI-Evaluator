@@ -1,3 +1,4 @@
+import { stageAuthentication, officialEnvironment } from "./runtimes/shared/assets/native-auth.mjs";
 import { nativeMcpConfig, stageSkills } from "./runtimes/shared/assets/task-resources.mjs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -6,9 +7,12 @@ import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startModelRelay } from "./runtimes/shared/assets/model-relay.mjs";
+import { selectedCli, recordSelectedCli } from "./runtimes/shared/assets/selected-cli.mjs";
 
 const [home, entry, ...args] = process.argv.slice(2);
+const { executable, prefix } = selectedCli(import.meta.dirname, entry, true);
 const input = JSON.parse(readFileSync(0, "utf8"));
+recordSelectedCli(import.meta.dirname, input.outputDir);
 const { apiKey, prompt, baseUrl, model, maxTokens, contextWindow, reasoningEffort, media = [] } = input;
 // The pinned CLI assumes 200K for unrecognized models without this suffix.
 // It strips the suffix before sending the model ID to the provider.
@@ -17,6 +21,7 @@ args.push("--model", cliModel);
 await mkdir(home, { mode: 0o700 });
 let relay;
 try {
+  await stageAuthentication(home, input.native);
   const policy = input.toolPolicy ?? {};
   if (policy.mcp !== "disabled" && input.mcpServers?.length) {
     args.push("--mcp-config", JSON.stringify(nativeMcpConfig(input.mcpServers)));
@@ -59,32 +64,34 @@ try {
     await stageSkills(input.skillsDirectories, join(home, ".claude", "skills"));
   }
   const shellPrefix = join(home, "shell");
-  const needsShellPrefix = process.platform === "linux";
+  const needsShellPrefix = process.platform === "linux" || (input.native && process.platform === "darwin");
   const relayKey = randomUUID();
   // SUBPROCESS_ENV_SCRUB forces the pinned CLI back to its default approval
   // mode. Keep the real credential in this relay on every operating system.
-  relay = await startModelRelay({ disableHostedSearch: input.toolPolicy?.webSearch === "disabled",
+  if (!input.native) relay = await startModelRelay({ disableHostedSearch: input.toolPolicy?.webSearch === "disabled",
     disableWebFetch: policy.webFetch === "disabled", disableMcp: policy.mcp === "disabled", disableBuiltinTools: input.toolPolicy?.tools === "none", api: "anthropic-messages", baseUrl,
     apiKey, token: relayKey, maxTokens });
   if (needsShellPrefix) {
     // The CLI passes the entire Bash command as one argument to the prefix.
-    await writeFile(shellPrefix, '#!/bin/sh\nunset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL\nexec /bin/bash -c "$1"\n',
+    await writeFile(shellPrefix, '#!/bin/sh\nunset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL\nexec /bin/bash -c "$1"\n',
       { mode: 0o700 });
   }
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+  const env = Object.fromEntries(Object.entries(input.native ? officialEnvironment(process.env) : process.env).filter(([name]) =>
     !/^(?:ANTHROPIC_|CLAUDE_|IS_SANDBOX$|DISABLE_(?:UPDATES|AUTOUPDATER|TELEMETRY|ERROR_REPORTING)$)/iu.test(name)));
   const noProxy = [env.NO_PROXY ?? env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
   if (media.length) args.push("--input-format", "stream-json");
   if (reasoningEffort !== undefined) args.push("--effort", reasoningEffort);
-  const cli = spawn(entry, args, {
+  const cli = spawn(executable, [...prefix, ...args], {
     env: {
       ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, ".claude"),
       ...(process.env.CLAUDE_CODE_GIT_BASH_PATH === undefined ? {} : { CLAUDE_CODE_GIT_BASH_PATH: process.env.CLAUDE_CODE_GIT_BASH_PATH }),
-      ANTHROPIC_API_KEY: relayKey, ANTHROPIC_BASE_URL: new URL(relay.endpoint).origin, ANTHROPIC_MODEL: cliModel,
+      ...(input.native ? (input.native.oauthToken ? { CLAUDE_CODE_OAUTH_TOKEN: input.native.oauthToken, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } : {}) :
+        { ANTHROPIC_API_KEY: relayKey, ANTHROPIC_BASE_URL: new URL(relay.endpoint).origin, CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1" }),
+      ANTHROPIC_MODEL: cliModel,
       ANTHROPIC_DEFAULT_OPUS_MODEL: cliModel, ANTHROPIC_DEFAULT_SONNET_MODEL: cliModel, ANTHROPIC_DEFAULT_HAIKU_MODEL: cliModel,
-      CLAUDE_CODE_SUBAGENT_MODEL: cliModel, CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1",
+      CLAUDE_CODE_SUBAGENT_MODEL: cliModel,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-      ...(reasoningEffort === undefined ? {} : {
+      ...(input.native || reasoningEffort === undefined ? {} : {
         ANTHROPIC_CUSTOM_MODEL_OPTION: model,
         ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES: "effort,xhigh_effort,max_effort,thinking,adaptive_thinking",
       }),

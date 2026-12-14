@@ -1,3 +1,4 @@
+import type { NativeRuntimeProvider } from "../../runtimes/shared/native-solver-source.js";
 import { parseAgentOptions, type AgentLimits } from "./agent-limits.js";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -44,7 +45,8 @@ export class TraeSolver implements Solver {
   private readonly endpoint: string;
   private readonly wireApi: string;
 
-  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy = {}) {
+  constructor(private readonly binding: ServiceBinding, private readonly policy: SolverToolPolicy = {},
+    private readonly provider?: NativeRuntimeProvider) {
     const { model } = binding;
     const api = model.api;
     const wireApi = api === null ? undefined : TRAE_WIRE_APIS.get(api);
@@ -65,11 +67,13 @@ export class TraeSolver implements Solver {
     return [{ name: "node", version: "24.x", platform: "any" }, { name: "shell", version: "any", platform: "any" }];
   }
 
-  runtimeInstallation = traeRuntimeInstallation;
+  runtimeInstallation = (signal: AbortSignal) =>
+    this.provider?.runtimeInstallation(signal) ?? traeRuntimeInstallation(signal);
 
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
     signal.throwIfAborted();
-    return { ...toolPolicyProvenance(this.policy, "trae-native"), traeVersion: TRAE_VERSION };
+    return { ...toolPolicyProvenance(this.policy, "trae-native"),
+      ...(this.provider ? await this.provider.provenance(signal) : { traeVersion: TRAE_VERSION }) };
   }
 
   async solve(input: PublicTask, session: EnvironmentSession, context: AttemptContext): Promise<SolveResult> {

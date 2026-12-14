@@ -212,8 +212,18 @@ export async function localizeRunPluginRuntime(
  */
 export async function buildResumeSeed(runDirectory: string): Promise<{ runId: string; seed: Record<string, string> }> {
   const manifestText = await readFile(join(runDirectory, "manifest.json"), "utf8");
-  const runId = expectNonEmptyString(expectRecord(JSON.parse(manifestText), "run manifest").runId, "runId");
-  const seed: Record<string, string> = { "manifest.json": manifestText };
+  const manifest = expectRecord(JSON.parse(manifestText), "run manifest");
+  const runId = expectNonEmptyString(manifest.runId, "runId");
+  if (manifest.pluginRuntime !== undefined) {
+    const runtime = expectRecord(manifest.pluginRuntime, "run plugin runtime");
+    // A downloaded manifest uses submitter paths for offline reporting. The
+    // seeded copy goes back to the coordinator, which uses its original paths.
+    if (typeof runtime.coordinatorConfigDirectory === "string") runtime.configDirectory = runtime.coordinatorConfigDirectory;
+    if (typeof runtime.coordinatorPatchPath === "string") runtime.patchPath = runtime.coordinatorPatchPath;
+    delete runtime.coordinatorConfigDirectory;
+    delete runtime.coordinatorPatchPath;
+  }
+  const seed: Record<string, string> = { "manifest.json": JSON.stringify(manifest) + "\n" };
   // Resume preserves report directories and their counter without transferring task evidence.
   for (const path of await directoryTree(runDirectory)) {
     if (travelsWithResults(path) && (["report.md", "metrics.json"].includes(path) ||

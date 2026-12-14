@@ -192,15 +192,15 @@ test("standalone warmup loads a patch without API keys, honors task ID overrides
 });
 
 test.each([
-  ["codex", "openai-responses"],
-  ["claudecode", "anthropic-messages"],
-  ["zcode", "openai-completions"],
-])("%s warms up its runtime without model credentials", async (solver, api) => {
+  ["codex", "openai-responses", "0.167.0"],
+  ["claudecode", "anthropic-messages", "2.1.322"],
+  ["zcode", "openai-completions", "0.17.1"],
+])("%s warms up its runtime without model credentials", async (solver, api, version) => {
   const { root, file, patch, experiment, events, stdout, stderr, io } = await cliFixture();
   await writeFile(file, JSON.stringify({
     ...experiment,
     services: { default: { ...experiment.services.default, api } },
-    benchmark: { ...experiment.benchmark, solver: { name: solver, service: "default", config: {} } },
+    benchmark: { ...experiment.benchmark, solver: { name: solver, service: "default", config: { runtime: { version } } } },
   }));
   expect(await runCli(["warmup", file, "--patch", patch, "--progress", "plain"], io), stderr.join("\n")).toBe(0);
   expect(stdout).toEqual(["Image warmup: 1/1 tasks ready; 0 failed"]);

@@ -7,15 +7,22 @@ export const CLAUDE_CODE_ENTRY = "node_modules/@anthropic-ai/claude-code/bin/cla
 
 export async function claudeCodeRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
+  const launcherFiles = [
+    ...taskResourceFiles(true),
+    ...["launch.mjs", "search-hook.mjs", "file-scope-hook.mjs"].map(target => ({
+      source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
+    })),
+    { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
+  ];
   return {
     id: `claudecode:${CLAUDE_CODE_VERSION}`,
     cacheName: `claudecode-${CLAUDE_CODE_VERSION}`,
+    launcherFiles,
     files: [
-      ...taskResourceFiles(),
-      ...["package.json", "package-lock.json", "launch.mjs", "search-hook.mjs", "file-scope-hook.mjs"].map(target => ({
+      ...launcherFiles,
+      ...["package.json", "package-lock.json"].map(target => ({
         source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
       })),
-      { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
     ],
     commands: [
       { executable: "npm", args: ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"] },

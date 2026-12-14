@@ -1,8 +1,12 @@
 # 渐进式实验配置
 
+选择 `services.<name>.auth: native` 时，Solver 使用官方登录，省略 `base_url`、`api_key`、`api`、`provider` 和 `gateway`。详见[原生订阅登录](native-auth.zh-CN.md)。
+
 > [English](./config.md) | 中文
 
 字段路径、类型、默认值和插件参数入口见[实验 YAML 字段参考](reference/experiment-yaml.zh-CN.md)。
+
+Harness 实验可以在 `gateways` 声明共享网关，在 `services.<名称>.gateway` 引用。网关服务按 Solver 选择默认协议，支持与 API Key 直连混用，见 [Magpie 接入与单题示例](gateways.zh-CN.md)。
 
 实验 YAML 可以只声明模型服务和 Benchmark，框架通过插件 Profile 补齐其余参数：
 
@@ -140,7 +144,7 @@ output:
   directory: ./results/my-experiment
 ```
 
-上面的片段与 services 一起使用。Solver 缺省为 simpleagent；AgentBundle 是 Solver 插件，path 必须指向已准备好的 Bundle。服务优先选择 services.default，其次选择唯一服务；多个服务且没有 default 时必须明确指定 solver.service。模型协议缺省为 openai-completions，模型预算由 Harness 和模型服务管理。
+上面的片段与 services 一起使用。Solver 缺省为 simpleagent。AgentBundle 是 Solver 插件，path 必须指向已准备好的 Bundle。服务优先选择 services.default，其次选择唯一服务。多个服务且没有 default 时必须明确指定 solver.service。直连服务协议缺省为 openai-completions，网关服务按 Solver 选择协议。模型预算由 Harness 和模型服务管理。
 
 ### 整题与阶段超时
 

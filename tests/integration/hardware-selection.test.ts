@@ -45,7 +45,7 @@ test.each([undefined, "npu", "gpu"])("hardware %s survives loading, export, pers
   expect((await loadConfig(exported, {}, env)).experiment.hardware).toBe(expected);
   expect((await loadSavedConfig(saved, env)).experiment.hardware).toBe(expected);
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected network access"));
-  const components = await bootstrap(config, root);
+  const components = await bootstrap(config, root, undefined, undefined, undefined, { prepareRuntime: false });
   await components.dispose();
   expect(fetch).not.toHaveBeenCalled();
 });

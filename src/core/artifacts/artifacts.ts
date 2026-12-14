@@ -87,7 +87,7 @@ export async function inspectFile(root: string, path: string): Promise<FileEntry
   return { path: normalized, size, sha256: hash.digest("hex") };
 }
 
-export async function buildFileManifest(root: string, expected: string[], onFile?: (count: number) => void, point = false): Promise<FileManifest> {
+export async function buildFileManifest(root: string, expected: string[], onFile?: (count: number) => void, point = false, excludedRoots: readonly string[] = []): Promise<FileManifest> {
   const required = [...new Set(expected.map(evidencePath))];
   const result: FileManifest = { files: [], missing: [] };
   const recordFailure = (path: string, error: unknown) => {
@@ -103,7 +103,7 @@ export async function buildFileManifest(root: string, expected: string[], onFile
       return;
     }
     for (const name of names) {
-      if (!prefix && (metadata.has(name) || (point && name === "measurement.json") || /^\.evaluator-.*\.tmp$/.test(name))) continue;
+      if (!prefix && (excludedRoots.includes(name) || metadata.has(name) || (point && name === "measurement.json") || /^\.evaluator-.*\.tmp$/.test(name))) continue;
       const path = prefix ? `${prefix}/${name}` : name;
       let stat;
       try {

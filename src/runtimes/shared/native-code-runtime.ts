@@ -10,16 +10,23 @@ export async function nativeCodeInstallation(name: NativeCodeName, signal: Abort
   signal.throwIfAborted();
   const version = nativeCodeVersions[name];
   const patch = name === "kimicode" || name === "minimaxcode" ? await lockedCliPatch(name) : undefined;
+  const launcherFiles = [
+    ...["launch.mjs"].map(target => ({
+      source: fileURLToPath(new URL(`../${name}/assets/${target}`, import.meta.url)), target,
+    })),
+    ...["native-code-launch.mjs", "model-relay.mjs", "search-stdio.mjs"].map(target => ({
+      source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target: `runtimes/shared/assets/${target}`,
+    })),
+    ...taskResourceFiles(name === "kimicode"),
+  ];
   return {
     id: [name, version, ...(patch ? [patch.digest] : [])].join(":"), cacheName: `${name}-${version}`,
+    launcherFiles,
     files: [
-      ...["package.json", "package-lock.json", "launch.mjs"].map(target => ({
+      ...launcherFiles,
+      ...["package.json", "package-lock.json"].map(target => ({
         source: fileURLToPath(new URL(`../${name}/assets/${target}`, import.meta.url)), target,
       })),
-      ...["native-code-launch.mjs", "model-relay.mjs", "search-stdio.mjs"].map(target => ({
-        source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target: `runtimes/shared/assets/${target}`,
-      })),
-      ...taskResourceFiles(),
       ...(patch?.files ?? []),
     ],
     commands: [

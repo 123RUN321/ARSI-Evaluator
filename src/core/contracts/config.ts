@@ -12,7 +12,10 @@ export type CliOverrides = {
 
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
+export type NativeAuth = { mode: "native"; source?: "system" | "managed" };
+
 export type ModelConfig = {
+  nativeAuth?: NativeAuth;
   inputModalities?: InputModality[];
   name: string;
   endpoint: string | null;
@@ -85,7 +88,7 @@ export type ExecutionConfig = {
   benchmarkName?: string;
   network?: import("./network.js").NetworkDocument;
   experiment: EffectiveConfig;
-  /** Secrets for services whose credentials were resolved. The solver's service is always present. */
+  /** Secrets for services whose credentials were resolved. Native subscriptions never appear here. */
   auths: Record<string, RuntimeAuth>;
   persisted: JsonValue;
   /** Explanations only; excluded from persisted configuration and resume fingerprints. */

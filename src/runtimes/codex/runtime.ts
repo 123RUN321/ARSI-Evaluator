@@ -7,17 +7,24 @@ export const CODEX_ENTRY = "node_modules/@openai/codex/bin/codex.js";
 
 export async function codexRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
+  const launcherFiles = [
+    ...taskResourceFiles(true),
+    { source: fileURLToPath(new URL("../shared/assets/codex-skill-config.mjs", import.meta.url)), target: "codex-skill-config.mjs" },
+    { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
+    ...["launch.mjs"].map(target => ({
+      source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
+    })),
+    { source: fileURLToPath(new URL("../shared/assets/stage-attachments.mjs", import.meta.url)), target: "stage-attachments.mjs" },
+  ];
   return {
     id: `codex:${CODEX_VERSION}`,
     cacheName: `codex-${CODEX_VERSION}`,
+    launcherFiles,
     files: [
-      ...taskResourceFiles(),
-      { source: fileURLToPath(new URL("../shared/assets/codex-skill-config.mjs", import.meta.url)), target: "codex-skill-config.mjs" },
-      { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
-      ...["package.json", "package-lock.json", "launch.mjs"].map(target => ({
+      ...launcherFiles,
+      ...["package.json", "package-lock.json"].map(target => ({
         source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
       })),
-      { source: fileURLToPath(new URL("../shared/assets/stage-attachments.mjs", import.meta.url)), target: "stage-attachments.mjs" },
     ],
     commands: [{ executable: "npm", args: ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"] }],
     probes: [{

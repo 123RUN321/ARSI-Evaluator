@@ -1,3 +1,4 @@
+import type { NativeRuntimeProvider } from "../../runtimes/shared/native-solver-source.js";
 import { parseAgentOptions, type AgentLimits } from "./agent-limits.js";
 import { lockedCliPatch } from "../../runtimes/shared/locked-cli-patch.js";
 import { randomUUID } from "node:crypto";
@@ -34,7 +35,8 @@ export class CodeBuddySolver implements Solver {
   readonly inputModalities = ["text", "image", "pdf"] as const;
   private readonly endpoint: string;
 
-  constructor(private readonly binding: ServiceBinding, private readonly config: CodeBuddyConfig = {}) {
+  constructor(private readonly binding: ServiceBinding, private readonly config: CodeBuddyConfig = {},
+    private readonly provider?: NativeRuntimeProvider) {
     const { model } = binding;
     if (model.api !== "openai-completions" && model.api !== "openai-responses") {
       throw new TypeError("codebuddy requires api: openai-completions or openai-responses on its selected service");
@@ -49,13 +51,15 @@ export class CodeBuddySolver implements Solver {
     return [{ name: "node", version: "24.x", platform: "any" }, { name: "shell", version: "any", platform: "any" }];
   }
 
-  runtimeInstallation = codeBuddyRuntimeInstallation;
+  runtimeInstallation = (signal: AbortSignal) =>
+    this.provider?.runtimeInstallation(signal) ?? codeBuddyRuntimeInstallation(signal);
 
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
     signal.throwIfAborted();
     const { maxTurns, ...policy } = this.config;
-    return { ...toolPolicyProvenance(policy, "codebuddy-native"), codebuddyVersion: CODEBUDDY_VERSION,
-      capabilityPatchSha256: (await lockedCliPatch("codebuddy")).digest,
+    return { ...toolPolicyProvenance(policy, "codebuddy-native"),
+      ...(this.provider ? await this.provider.provenance(signal) : { codebuddyVersion: CODEBUDDY_VERSION,
+        capabilityPatchSha256: (await lockedCliPatch("codebuddy")).digest }),
       ...(maxTurns === undefined ? {} : { maxTurns: String(maxTurns) }) };
   }
 

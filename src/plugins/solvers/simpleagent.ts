@@ -14,6 +14,8 @@ import type { SolveResult } from "../../core/contracts/result.js";
 import type { AttemptContext, PreparedSolver, Solver } from "../../core/contracts/solver.js";
 import type { PublicTask } from "../../core/contracts/task.js";
 import { createPiRuntimeInstallation } from "../../runtimes/pi/package-runtime.js";
+import { parseRuntimeSource, type RuntimeSource } from "../../runtimes/shared/runtime-source.js";
+import type { PiSdkSelection } from "../../runtimes/pi/sdk-source.js";
 import { disposePiBundle, stagePiBundle, type PiBundleOptions, type StagedPiBundle } from "../../runtimes/pi/bundle.js";
 import { piFetchOptions, projectRunnerInput } from "../../runtimes/pi/protocol.js";
 import { consumePiRunner, PiRunnerError } from "../../runtimes/pi/process.js";
@@ -32,7 +34,7 @@ export class SimpleAgentError extends Error {
   }
 }
 
-export type SimpleAgentConfig = SolverToolPolicy & AgentLimits & { bundle?: PiBundleOptions & WebToolNames; toolPolicy?: ShellToolPolicy };
+export type SimpleAgentConfig = SolverToolPolicy & AgentLimits & { bundle?: PiBundleOptions & WebToolNames; toolPolicy?: ShellToolPolicy; runtime?: RuntimeSource };
 
 /**
  * Parse the simpleagent solver config. `bundle` is optional; without it the
@@ -41,9 +43,11 @@ export type SimpleAgentConfig = SolverToolPolicy & AgentLimits & { bundle?: PiBu
  */
 export function parseSimpleAgentConfig(value: unknown): SimpleAgentConfig {
   const config = expectRecord(value, "simpleagent");
-  const policy = parseAgentOptions(config, "simpleagent", ["bundle", "toolPolicy"]);
-  const options = config.toolPolicy === undefined ? policy : {
-    ...policy, toolPolicy: parseShellToolPolicy(config.toolPolicy, "simpleagent.toolPolicy"),
+  const policy = parseAgentOptions(config, "simpleagent", ["bundle", "toolPolicy", "runtime"]);
+  const runtime = parseRuntimeSource(config.runtime);
+  const options = {
+    ...policy, ...(config.toolPolicy === undefined ? {} : { toolPolicy: parseShellToolPolicy(config.toolPolicy, "simpleagent.toolPolicy") }),
+    ...(runtime === undefined ? {} : { runtime }),
   };
   if (config.bundle === undefined) return options;
   const bundle = expectRecord(config.bundle, "simpleagent.bundle");
@@ -92,10 +96,19 @@ export class SimpleAgentSolver implements Solver {
     private readonly bundle?: PiBundleOptions,
     private readonly toolPolicy?: ShellToolPolicy,
     private readonly policy: SolverToolPolicy & WebToolNames = {},
+    private readonly selectedSdk?: PiSdkSelection,
   ) {
-    if (Object.keys(policy).length > 0) {
+    if (Object.keys(policy).length > 0 || selectedSdk !== undefined) {
       this.provenance = async signal => {
         signal.throwIfAborted();
+        if (selectedSdk) {
+          const selected = await selectedSdk.get(await this.baseInstallation(signal), signal);
+          return { piSdkVersion: selected.version, runtimeContent: selected.identity,
+            runtimeRecipeContent: selected.recipeIdentity,
+            harness: "pi", runtimeSelection: selected.selection, runtimeDependencyContent: selected.dependencyIdentity,
+            runtimeReproducibility: selected.selection === "local" ? "limited" : "locked",
+            runtimeSourceContent: selected.sourceIdentity, ...toolPolicyProvenance(policy, "pi-sdk") };
+        }
         const entry = import.meta.resolve("@earendil-works/pi-coding-agent");
         const { version } = JSON.parse(await readFile(new URL("../package.json", entry), { encoding: "utf8", signal }));
         return { piSdkVersion: expectNonEmptyString(version, "Pi SDK version"), ...toolPolicyProvenance(policy, "pi-sdk") };
@@ -105,7 +118,10 @@ export class SimpleAgentSolver implements Solver {
 
   readonly provenance?: NonNullable<Solver["provenance"]>;
 
-  dispose(): Promise<void> { return disposePiBundle(this.staged); }
+  async dispose(): Promise<void> {
+    try { await disposePiBundle(this.staged); }
+    finally { await this.selectedSdk?.dispose(); }
+  }
 
   requirements(): RuntimeRequirement[] {
     return [
@@ -114,7 +130,12 @@ export class SimpleAgentSolver implements Solver {
     ];
   }
 
-  runtimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
+  async runtimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
+    const base = await this.baseInstallation(signal);
+    return this.selectedSdk === undefined ? base : (await this.selectedSdk.get(base, signal)).installation;
+  }
+
+  private baseInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
     return this.stage(signal).then(staged => createPiRuntimeInstallation(signal, staged));
   }
 

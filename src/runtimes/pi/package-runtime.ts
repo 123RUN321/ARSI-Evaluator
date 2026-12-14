@@ -22,7 +22,7 @@ import { pathToFileURL } from "node:url";
 (async () => {
   const manifest = JSON.parse(readFileSync("package.json", "utf8"));
   const dependency = "@earendil-works/pi-coding-agent";
-  const expected = manifest.dependencies?.[dependency];
+  const expected = manifest.arsiEvaluatorPiVersion ?? manifest.dependencies?.[dependency];
   if (typeof expected !== "string" || expected.length === 0) throw new Error("Pi SDK dependency is missing from package.json");
   // The pinned Pi entry is dist/index.js. Resolve it with the same ESM import
   // conditions as the runner, including dependencies hoisted above this package.

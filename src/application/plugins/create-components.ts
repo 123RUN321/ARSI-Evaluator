@@ -10,11 +10,17 @@ import type { PluginRegistry } from "./open-registry.js";
 import type { PluginFactoryContext } from "../../core/contracts/plugin.js";
 import type { PluginActivation } from "../../core/contracts/plugin-extension.js";
 import { fingerprintImageConfig } from "../../core/policies/image-config.js";
-import type { ConfigTransportLookup } from "../../core/contracts/config-transport.js";
+import type { ConfigTransportLookup, SolverRuntimeBinding } from "../../core/contracts/config-transport.js";
+import { prepareRaySolverRuntime, retainRunSolverRuntime } from "../../infrastructure/ray/solver-runtime-input.js";
 
 export type RunComponentOptions = {
+  nativeSolver?: import("../../core/contracts/plugin.js").NativeSolverBinding;
   plugins?: PluginActivation[];
   signal?: AbortSignal;
+  solverRuntimeBinding?: SolverRuntimeBinding;
+  /** Only the submitting process may resolve a moving release. */
+  prepareRuntime?: boolean;
+  resumeDirectory?: string;
 };
 
 export function createPluginRuntime(config: LoadedConfig, experimentDir: string, pluginPatchPath?: string, onWarning?: (message: string) => void, configTransport?: ConfigTransportLookup, network = new NetworkRuntime(config.network)) {
@@ -27,7 +33,15 @@ export function createPluginRuntime(config: LoadedConfig, experimentDir: string,
       return [name, { model, auth }];
     }),
   );
+  const selected = config.experiment.solver.service;
+  const model = selected ? config.experiment.services[selected] : undefined;
+  const offline: PluginFactoryContext["nativeSolver"] = model?.nativeAuth ? {
+    model, native: { source: model.nativeAuth.source ?? "auto", async acquire() {
+      throw new Error("Offline configuration cannot grant native credentials");
+    } },
+  } : undefined;
   return {
+    ...(offline ? { nativeSolver: offline } : {}),
     network,
     benchmarkName: config.benchmarkName ?? config.experiment.benchmark.name,
     solverName: config.experiment.solver.name,
@@ -100,17 +114,35 @@ export async function createRunComponents(
     ...(imageConfigFingerprint ? { imageConfigFingerprint } : {}) };
   registry.ctx.effect(() => () => runtime.network.dispose(), "Network client lifecycle");
   const benchmark = await instantiateBenchmark(registry, config, runtime);
-  const environment = await createEnvironment(runtime);
-  const solver = await createSolver(runtime);
+  let binding = options.solverRuntimeBinding;
+  if (options.prepareRuntime && !binding) {
+    const { solver, environment, scheduler } = config.experiment;
+    const prepared = await prepareRaySolverRuntime(solver, environment.name, experimentDir,
+      (role, name) => ctx.evaluator.configTransport(role, name), options.signal ?? new AbortController().signal,
+      options.resumeDirectory, runtime.network, scheduler.name !== "ray");
+    if (prepared) {
+      registry.ctx.effect(() => prepared.dispose, "Frozen solver runtime");
+      binding = prepared.binding;
+    }
+  }
+  const bound = binding ? { ...runtime, solverRuntimeBinding: binding } : runtime;
+  const environment = await createEnvironment(bound);
+  const solver = await createSolver(options.nativeSolver ? { ...bound, nativeSolver: options.nativeSolver } : bound);
   const reportingRuntime = { configDirectory: runtime.configDirectory, resolvePath: runtime.resolvePath };
   const metrics: Metrics[] = [];
   for (const createMetric of createMetrics) metrics.push(await createMetric(reportingRuntime));
   const reporter = await createReporter(reportingRuntime);
   let store = await createStore(runtime);
   for (const createDecorator of createDecorators) store = await (await createDecorator(runtime))(store);
-  const scheduler = await createScheduler(runtime);
+  const scheduler = await createScheduler(bound);
 
   return {
+    ...(binding ? {
+      runtimeReference: { digest: binding.digest, entry: binding.entry },
+      async retainRuntime(directory: string, signal: AbortSignal) {
+        await retainRunSolverRuntime(directory, { ...binding, dispose: async () => undefined }, signal);
+      },
+    } : {}),
     benchmark,
     environment,
     solver,

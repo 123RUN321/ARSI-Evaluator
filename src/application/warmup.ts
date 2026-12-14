@@ -1,3 +1,4 @@
+import type { SolverRuntimeBinding } from "../core/contracts/config-transport.js";
 import { networkSecrets } from "../config/network-schema.js";
 import { randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -71,6 +72,8 @@ export async function warmupSelectedTasks(components: RunComponents, config: Loa
   if (!jobs.length) return summary();
   if (remote) {
     const solverProvenance = await resolveSolverProvenance(components.solver, signal, sensitiveValues);
+    if (components.scheduler.executionLocation === "remote" && solverProvenance?.runtimeReproducibility === "limited")
+      throw new TypeError("Distributed execution requires locked dependencies or a portable artifact");
     await components.scheduler.setupPreparation!({ session: { runId, source, configFingerprint,
       pluginVersions: components.pluginVersions, ...(solverProvenance ? { solverProvenance } : {}) },
       safeConfig: structuredClone(config.persisted), ...(onProgress ? { onProgress,
@@ -111,7 +114,7 @@ export async function warmupSelectedTasks(components: RunComponents, config: Loa
 
 export async function executeWarmup(options: { configPath: string; networkConfigPath?: string; patchPath?: string; overrides?: CliOverrides;
   taskIds?: string[]; signal: AbortSignal; onProgress?: ProgressListener;
-  execution?: { config: LoadedConfig; registry: PluginRegistry };
+  execution?: { config: LoadedConfig; solverRuntimeBinding?: SolverRuntimeBinding; registry: PluginRegistry };
   onLoaded?: (config: LoadedConfig) => void }): Promise<WarmupSummary> {
   const file = resolve(options.configPath);
   const controller = new AbortController();
@@ -152,8 +155,9 @@ export async function executeWarmup(options: { configPath: string; networkConfig
         log: message => progress({ phase: "deployment", message }) });
     }
     progress({ phase: "bootstrap", message: "Initializing plugins for image warmup" });
+    const solverRuntimeBinding = options.execution?.solverRuntimeBinding;
     const components = await createRunComponents(registry, config, dirname(file), undefined, undefined,
-      { plugins: pluginSelections, signal });
+      { plugins: pluginSelections, signal, prepareRuntime: !options.execution, ...(solverRuntimeBinding === undefined ? {} : { solverRuntimeBinding }) });
     const release = components.scheduler.executionLocation === "remote" ? undefined : await components.environment.acquireImageLease?.(signal);
     let result: WarmupSummary;
     try { result = await warmupSelectedTasks(components, config, signal, progress, secrets); }

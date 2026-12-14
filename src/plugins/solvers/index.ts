@@ -1,3 +1,4 @@
+import { frozenSource } from "../../runtimes/shared/latest.js";
 import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import { resolveAgentXPython } from "../../runtimes/agentx/runtime.js";
@@ -21,6 +22,12 @@ import { ZCodeSolver, parseZCodeConfig } from "./zcode.js";
 import { TraeSolver, parseTraeConfig } from "./trae.js";
 import { CodeBuddySolver, parseCodeBuddyConfig } from "./codebuddy.js";
 import { NativeCodeSolver, parseNativeCodeConfig } from "./native-code.js";
+import type { Solver } from "../../core/contracts/solver.js";
+import type { SolverRuntimeInspection } from "../../core/contracts/experiment-commands.js";
+import { inspectNativeSolver, nativeRuntimeInput, createNativeRuntimeProvider, type NativeRuntimeProvider, splitRuntimeConfig, type NativeSolverName } from "../../runtimes/shared/native-solver-source.js";
+import { parseRuntimeSource } from "../../runtimes/shared/runtime-source.js";
+import { bundleRuntimeInput, inspectBundleHarness } from "../../runtimes/agentbundle/harness-source.js";
+import { inspectPiSdk, piRuntimeInput, PiSdkSelection } from "../../runtimes/pi/sdk-source.js";
 
 function solverArgs<T extends AgentLimits>(runtime: PluginFactoryContext, config: T) {
   const bound = bindSolverService(runtime);
@@ -28,27 +35,54 @@ function solverArgs<T extends AgentLimits>(runtime: PluginFactoryContext, config
   return [{ ...bound, model: modelWithLimits(bound.model, config) }, options] as const;
 }
 
+function registerNativeSolver<T extends AgentLimits>(ctx: Context, name: NativeSolverName, validate: (value: unknown) => T,
+  create: (config: T, runtime: PluginFactoryContext, provider?: NativeRuntimeProvider) => Solver): void {
+  ctx.evaluator.register("solver", name, value => {
+    const { runtime, config } = splitRuntimeConfig(value, name);
+    return { config: validate(config), source: parseRuntimeSource(runtime, true) };
+  }, async ({ config, source }, runtime) => {
+    const resolved = await frozenSource(source, runtime.solverRuntimeBinding?.path, name);
+    const provider = resolved && createNativeRuntimeProvider(name, resolved, runtime, { ...config });
+    if (provider) ctx.effect(() => () => provider.dispose(), name + " selected runtime");
+    return create(config, runtime, provider);
+  }, { solverRuntimeInput: (config, directory, signal, network, environment) =>
+    nativeRuntimeInput(name, parseRuntimeSource(config.runtime, true), directory, signal, network, environment, config) }, {
+    inspectRuntime: ({ source, config }, context) => inspectNativeSolver(name, source, context, { ...config }),
+  });
+}
+
+function inspectBuiltin(kind: "builtin" | "remote") {
+  return async (): Promise<SolverRuntimeInspection> => ({ source: "default", kind, status: "recognized" });
+}
+
+function subscriptionArgs<T extends AgentLimits>(runtime: PluginFactoryContext, config: T) {
+  const bound = runtime.nativeSolver ?? bindSolverService(runtime);
+  const { maxTokens, contextWindow, ...options } = config;
+  return [{ ...bound, model: modelWithLimits(bound.model, config) }, options] as const;
+}
+
 export function apply(ctx: Context): void {
   for (const name of ["qwencode", "kimicode", "minimaxcode", "opencode"] as const) {
-    ctx.evaluator.register("solver", name, value => parseNativeCodeConfig(name, value),
-      (config, runtime) => new NativeCodeSolver(name, ...solverArgs(runtime, config)));
+    registerNativeSolver(ctx, name, value => parseNativeCodeConfig(name, value),
+      (config, runtime, provider) => new NativeCodeSolver(name, ...subscriptionArgs(runtime, config), provider));
   }
-  ctx.evaluator.register("solver", "claudecode", parseClaudeCodeConfig, (config, runtime) => new ClaudeCodeSolver(...solverArgs(runtime, config)));
-  ctx.evaluator.register("solver", "codex", parseCodexConfig, (config, runtime) => new CodexSolver(...solverArgs(runtime, config)));
-  ctx.evaluator.register("solver", "zcode", parseZCodeConfig, (config, runtime) => new ZCodeSolver(...solverArgs(runtime, config)));
-  ctx.evaluator.register("solver", "trae", parseTraeConfig, (config, runtime) => new TraeSolver(...solverArgs(runtime, config)));
-  ctx.evaluator.register("solver", "codebuddy", parseCodeBuddyConfig, (config, runtime) => new CodeBuddySolver(...solverArgs(runtime, config)));
+  registerNativeSolver(ctx, "claudecode", parseClaudeCodeConfig, (config, runtime, provider) => new ClaudeCodeSolver(...subscriptionArgs(runtime, config), provider));
+  registerNativeSolver(ctx, "codex", parseCodexConfig, (config, runtime, provider) => new CodexSolver(...subscriptionArgs(runtime, config), provider));
+  registerNativeSolver(ctx, "zcode", parseZCodeConfig, (config, runtime, provider) => new ZCodeSolver(...subscriptionArgs(runtime, config), provider));
+  registerNativeSolver(ctx, "trae", parseTraeConfig, (config, runtime, provider) => new TraeSolver(...solverArgs(runtime, config), provider));
+  registerNativeSolver(ctx, "codebuddy", parseCodeBuddyConfig, (config, runtime, provider) => new CodeBuddySolver(...solverArgs(runtime, config), provider));
   ctx.evaluator.register("solver", "choice-logprobs", parseChoiceLogprobsConfig, (config, runtime) => {
     const { model, auth } = bindSolverService(runtime);
     return new ChoiceLogprobsSolver(config, model, auth, runtime.environmentName);
-  });
+  }, undefined, { inspectRuntime: inspectBuiltin("builtin") });
   ctx.evaluator.register("solver", "kernel-replay", (value: unknown) => {
     const config = expectRecord(value, "kernel-replay");
     rejectUnknown(config, [], "kernel-replay");
     return {};
-  }, () => new KernelReplaySolver());
+  }, () => new KernelReplaySolver(), undefined, { inspectRuntime: inspectBuiltin("builtin") });
   ctx.evaluator.register("solver", "agentx-replay", parseAgentXReplayConfig, (config, runtime) => new AgentXReplaySolver(config, runtime), undefined, {
     inferenceTarget: agentXTarget,
+    inspectRuntime: inspectBuiltin("remote"),
     async doctor(config, { experiment, signal, check }) {
       const environment = experiment.environment.name;
       if (environment === "local" && !config.loadNode)
@@ -60,13 +94,16 @@ export function apply(ctx: Context): void {
   });
   for (const engine of ["sglang", "vllm"] as const) {
     ctx.evaluator.register("solver", engine + "-gr", parseRecommendationSolverConfig, (config, runtime) =>
-      new RecommendationSolver({ ...config, tokenizerPath: config.tokenizerPath === null ? null : runtime.resolvePath(config.tokenizerPath) }, bindSolverService(runtime), engine), undefined, { inferenceTarget: recommendationTarget(engine) });
+      new RecommendationSolver({ ...config, tokenizerPath: config.tokenizerPath === null ? null : runtime.resolvePath(config.tokenizerPath) }, bindSolverService(runtime), engine), undefined, {
+        inferenceTarget: recommendationTarget(engine), inspectRuntime: inspectBuiltin("remote"),
+      });
   }
   ctx.evaluator.register(
     "solver",
     "agentbundle",
     parseAgentBundleConfig,
-    (config, runtime) => {
+    async (config, runtime) => {
+      const selected = await frozenSource(config.runtime, runtime.solverRuntimeBinding?.path);
       const bound = bindSolverService(runtime);
       const solver = new AgentBundleSolver(runtime.resolvePath(config.path), bound.model, bound.auth, undefined, {
         limits: {
@@ -75,6 +112,8 @@ export function apply(ctx: Context): void {
           ...(config.contextWindow === undefined ? {} : { contextWindow: config.contextWindow }),
         },
         environmentName: runtime.environmentName ?? "local",
+        ...(selected === undefined ? {} : { runtime: selected, configDirectory: runtime.configDirectory,
+          ...(runtime.solverRuntimeBinding ? { frozen: runtime.solverRuntimeBinding.path } : {}) }),
         ...pickSolverToolPolicy(config),
         ...(config.dshhome === undefined ? {} : { dshhome: runtime.resolvePath(config.dshhome) }),
         ...(config.dshprofile === undefined ? {} : { dshprofile: config.dshprofile }),
@@ -89,8 +128,14 @@ export function apply(ctx: Context): void {
       ctx.effect(() => () => solver.dispose(), "AgentBundle staging lifecycle");
       return solver;
     },
-    undefined,
-    { async doctor(config, { experiment, directory, check }) {
+    { solverRuntimeInput: (config, directory, signal, network, environment) => {
+      const parsed = parseAgentBundleConfig(config);
+      return bundleRuntimeInput(parsed.path, parsed.runtime, directory, signal, network, environment);
+    } },
+    { inspectRuntime: (config, { experiment, directory, environment, signal }) =>
+      inspectBundleHarness(resolve(directory, config.path), config.runtime, directory, environment, experiment.environment.name, signal,
+        pickSolverToolPolicy(config)),
+    async doctor(config, { experiment, directory, check }) {
       if (experiment.scheduler.name !== "ray") await check("AgentBundle path", () => access(resolve(directory, config.path)));
     } },
   );
@@ -98,7 +143,8 @@ export function apply(ctx: Context): void {
     "solver",
     "simpleagent",
     parseSimpleAgentConfig,
-    (config, runtime) => {
+    async (config, runtime) => {
+      const selected = await frozenSource(config.runtime, runtime.solverRuntimeBinding?.path, "pi");
       const bound = bindSolverService(runtime);
       const solver = new SimpleAgentSolver(
         modelWithLimits(bound.model, config),
@@ -115,9 +161,12 @@ export function apply(ctx: Context): void {
           ...(config.bundle?.webSearchTools === undefined ? {} : { webSearchTools: config.bundle.webSearchTools }),
           ...(config.bundle?.webFetchTools === undefined ? {} : { webFetchTools: config.bundle.webFetchTools }),
         },
+        selected === undefined ? undefined : new PiSdkSelection(selected, runtime.configDirectory, runtime.network, runtime.solverRuntimeBinding?.path),
       );
       ctx.effect(() => () => solver.dispose(), "simpleagent staging lifecycle");
       return solver;
     },
+    { solverRuntimeInput: (config, directory, signal, network) => piRuntimeInput(parseRuntimeSource(config.runtime), directory, signal, network) },
+    { inspectRuntime: (config, { directory, environment, experiment }) => inspectPiSdk(config.runtime, directory, environment, experiment.environment.name) },
   );
 }

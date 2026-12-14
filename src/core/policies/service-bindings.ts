@@ -15,6 +15,10 @@ export function assertServiceBindings(config: ExecutionConfig): void {
     if (value === undefined) continue;
     const name = expectNonEmptyString(value, field);
     if (!Object.hasOwn(experiment.services, name)) throw new TypeError(`${field} references unknown service ${name}`);
+    if (experiment.services[name]?.nativeAuth) {
+      if (field !== "solver.service") throw new TypeError(`${field} cannot use native authentication`);
+      continue;
+    }
     if (!Object.hasOwn(config.auths, name)) throw new TypeError(`${field} service ${name} has no credentials`);
   }
 }

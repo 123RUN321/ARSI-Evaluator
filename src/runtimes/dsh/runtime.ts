@@ -90,7 +90,7 @@ async function npm(args: string[], signal: AbortSignal, network?: NetworkAccess,
     const cli = await packageManagerCli("npm");
     // Keep one budget across metadata resolution and all configured registries.
     const active = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
-    const env = network?.environment("runtime", process.env, "host") ?? process.env;
+    const env = network?.environment("host", process.env) ?? process.env;
     const result = await withNpmRegistryFallback(env, async environment => {
       const registry = network && environment.npm_config_registry ? ["--registry", environment.npm_config_registry] : [];
       try {

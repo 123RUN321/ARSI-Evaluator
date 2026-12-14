@@ -1,3 +1,5 @@
+import { recordSelectedCli } from "./runtimes/shared/assets/selected-cli.mjs";
+import { stageAuthentication, officialEnvironment } from "./runtimes/shared/assets/native-auth.mjs";
 import { nativeMcpConfig, stageSkills, taskServers } from "./runtimes/shared/assets/task-resources.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -8,16 +10,18 @@ import { stageAttachments } from "./stage-attachments.mjs";
 
 const [home, entry] = process.argv.slice(2);
 const input = JSON.parse(readFileSync(0, "utf8"));
+recordSelectedCli(import.meta.dirname, input.outputDir);
 const { apiKey, api, baseUrl, model, inputModalities, maxTokens, contextWindow, reasoningEffort, prompt, token, media = [], toolPolicy = {} } = input;
 const settings = join(home, ".zcode", "cli");
 await mkdir(home, { mode: 0o700 });
 let relay;
 let resources;
 try {
+  await stageAuthentication(home, input.native);
   const none = toolPolicy.tools === "none";
   resources = await taskServers(input);
   if (toolPolicy.skills !== "disabled") await stageSkills(input.skillsDirectories, join(home, ".agents", "skills"));
-  relay = await startModelRelay({
+  if (!input.native) relay = await startModelRelay({
     completeWebTools: resources.completeWebTools, api, baseUrl, apiKey, token,
     disableWebFetch: toolPolicy.webFetch === "disabled", disableHostedSearch: toolPolicy.webSearch === "disabled", disableMcp: toolPolicy.mcp === "disabled", disableBuiltinTools: none,
   });
@@ -25,7 +29,10 @@ try {
   const providerFile = join(home, "provider_config.json");
   const providerId = "arsi-evaluator";
   const apiType = api === "openai-completions" ? "openai-chat-completions" : api;
-  await writeFile(providerFile, JSON.stringify({
+  await writeFile(providerFile, JSON.stringify(input.native ? {
+    schemaVersion: 1, config: { defaultModelSelection: { providerId: "account:bigmodel-individual-coding-plan", modelId: model,
+      ...(reasoningEffort === undefined ? {} : { options: { reasoningLevel: reasoningEffort } }) } },
+  } : {
     schemaVersion: 1,
     config: {
       providerConfigRules: { providerRules: [{
@@ -63,7 +70,7 @@ try {
     },
     ...(toolPolicy.skills === "disabled" ? { skills: { enabled: false } } : {}),
   }), { mode: 0o600 });
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:ZCODE_|OTEL_)/iu.test(name)));
+  const env = Object.fromEntries(Object.entries(input.native ? officialEnvironment(process.env) : process.env).filter(([name]) => !/^(?:ZCODE_|OTEL_)/iu.test(name)));
   const noProxy = [env.NO_PROXY ?? env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
   // Registration-level exclusions for the locked CLI, including tools exposed when Bash is removed.
   const denied = toolPolicy.tools === "none" ? [
@@ -84,6 +91,7 @@ try {
   ], {
     env: {
       ...env, HOME: home, USERPROFILE: home, ZCODE_DATA_BASE_DIR: home,
+      ...(input.native ? { ZCODE_CREDENTIAL_SECRET_FILE: join(home, ".zcode", "v2", "credential-secret") } : {}),
       ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: providerFile, ZCODE_MODEL_TELEMETRY_ENABLED: "false",
       ZCODE_NO_PROXY: noProxy, NO_PROXY: noProxy, no_proxy: noProxy,
     },

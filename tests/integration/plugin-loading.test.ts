@@ -191,7 +191,7 @@ describe("bootstrap", () => {
   });
   test("selects builtin simpleagent with runtime model/auth and rejects private config", async () => {
     const loaded = await loadConfig(fixture("valid", "experiment.yaml"), { apiKey: "fixture-secret" }, {});
-    loaded.experiment.solver = { name: "simpleagent", config: {}, service: "default" };
+    loaded.experiment.solver = { name: "simpleagent", config: { runtime: { version: "1.1.0" } }, service: "default" };
     const components = await bootstrapWithPatch(loaded, fixture("valid"));
     try {
       expect(components.solver).toBeInstanceOf(SimpleAgentSolver);

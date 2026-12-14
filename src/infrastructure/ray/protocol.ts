@@ -32,6 +32,7 @@ export type RemotePreparation = {
   digest: string | null;
 };
 export type RemoteJob = {
+  solverRuntime?: { digest: string; entry: string };
   imageConfigFingerprint?: string;
   schemaVersion: 1 | 2;
   preparation?: RemotePreparation;
@@ -165,10 +166,17 @@ export function validateRemoteJob(value: unknown, lookup?: ConfigTransportLookup
     "uploadEndpoint",
     "previousAttempts",
   ];
+  if (Object.hasOwn(object(value), "solverRuntime")) fields.push("solverRuntime");
   if (Object.hasOwn(object(value), "solverProvenance")) fields.push("solverProvenance");
   if (Object.hasOwn(object(value), "preparation")) fields.push("preparation");
   if (Object.hasOwn(object(value), "imageConfigFingerprint")) fields.push("imageConfigFingerprint");
   const record = object(value, fields);
+  if (record.solverRuntime !== undefined) {
+    const ref = object(record.solverRuntime, ["digest", "entry"]);
+    if (typeof ref.digest !== "string" || !/^[a-f0-9]{64}$/u.test(ref.digest) ||
+      typeof ref.entry !== "string" || !/^runtime(?:\/[^/\\:]+)*$/u.test(ref.entry) ||
+      ref.entry.split("/").some(segment => segment === "." || segment === "..")) throw new TypeError("Invalid solver runtime reference");
+  }
   if (record.imageConfigFingerprint !== undefined && (typeof record.imageConfigFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(record.imageConfigFingerprint))) throw new TypeError("Invalid image configuration fingerprint");
   if (Object.hasOwn(record, "solverProvenance")) validateSolverProvenance(record.solverProvenance);
   if (record.schemaVersion !== 1 && record.schemaVersion !== 2) throw new TypeError("Unsupported Ray protocol version");
@@ -265,6 +273,7 @@ export function validateRemoteJob(value: unknown, lookup?: ConfigTransportLookup
 }
 
 export function projectRemoteJob(input: {
+  solverRuntime?: { digest: string; entry: string };
   job: TaskJob;
   run: Pick<RunManifest, "runId" | "source" | "configFingerprint" | "pluginVersions" | "solverProvenance">;
   config: EffectiveConfig;
@@ -282,6 +291,7 @@ export function projectRemoteJob(input: {
   const verifier = input.config.verifier ? projectPortableSelection(input.config.verifier, "verifier", input.configTransport) : undefined;
   return validateRemoteJob({
     schemaVersion: 1,
+    ...(input.solverRuntime ? { solverRuntime: input.solverRuntime } : {}),
     job: input.job,
     imageConfigFingerprint: fingerprintImageConfig(input.config as unknown as import("../../core/contracts/task.js").JsonValue, input.configTransport),
     source: input.run.source,

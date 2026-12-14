@@ -10,8 +10,10 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 import { buildFileManifest, checkedPath } from "../../../../dist/core/artifacts/artifacts.js";
 import { JobsProgressMailbox } from "../../../../dist/infrastructure/ray/jobs-progress.js";
+import { receiveRuntimeArchive, runtimeArchivePath, parseRuntimeReference, solverRuntimeReference } from "../../../../dist/infrastructure/ray/solver-runtime-input.js";
 
 const root = process.env.EVALUATOR_JOBS_ROOT ?? "/jobs";
+const solverArchives = join(root, "solver-runtime-archives");
 const ray = new URL(process.env.EVALUATOR_RAY_DASHBOARD ?? "http://head:8265");
 const security = process.env.EVALUATOR_JOBS_SECURITY ?? "/security";
 const digest = value => createHash("sha256").update(value).digest();
@@ -103,7 +105,7 @@ async function submit(id, input) {
   try {
     return await rayCall("", {
       submission_id: id,
-      entrypoint: `node /opt/evaluator/dist/infrastructure/ray/jobs-entry.js ${id}`,
+      entrypoint: `node /opt/evaluator/dist/application/ray/entries/jobs-entry.mjs ${id}`,
       entrypoint_num_cpus: 0,
       runtime_env: { env_vars: { EVALUATOR_JOBS_PROGRESS_ORIGIN: progressOrigin } },
     });
@@ -124,7 +126,7 @@ const server = createServer(
     cert: await readFile(join(security, "cert.pem")),
     key: await readFile(join(security, "key.pem")),
     minVersion: "TLSv1.2",
-    requestTimeout: 30000,
+    requestTimeout: 300_000,
   },
   async (req, res) => {
     const reply = (code, value) => {
@@ -137,6 +139,12 @@ const server = createServer(
     }
     try {
       const url = new URL(req.url, "https://gateway");
+      const archive = /^\/solver-runtime\/([a-f0-9]{64})$/u.exec(url.pathname);
+      if (archive && req.method === "PUT") {
+        await receiveRuntimeArchive(solverArchives, archive[1], req, AbortSignal.timeout(300_000));
+        reply(200, { accepted: true });
+        return;
+      }
       const match =
         /^\/jobs\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:\/(submit|logs|cancel|manifest|file|retry|progress|warmup|image-cleanup))?$/u.exec(
           url.pathname,
@@ -176,6 +184,12 @@ const server = createServer(
               : !Object.keys(input.serviceAuth).length || Object.values(input.serviceAuth).some(value => typeof value !== "string" || !value) ||
                 !Object.hasOwn(input.serviceAuth, input.config.solver?.service)))
           throw new Error("Invalid submission");
+        const reference = parseRuntimeReference(input.solverRuntime) ?? solverRuntimeReference(input.config.solver);
+        if (reference) {
+          if (input.config.environment?.name !== "docker" || maintenance)
+            throw new Error("A solver archive requires a Docker run or warmup");
+          await stat(runtimeArchivePath(solverArchives, reference.digest));
+        }
         if (submissions.has(id)) await submissions.get(id);
         const pending = submit(id, input);
         submissions.set(id, pending);
@@ -217,7 +231,7 @@ const server = createServer(
           await writeFile(authPath, JSON.stringify(input.serviceAuth), { mode: 0o600, flag: "wx" });
           try {
             await rayCall("", { submission_id: recovery,
-              entrypoint: `node /opt/evaluator/dist/infrastructure/ray/jobs-retry-entry.js ${id} ${input.runId} ${input.requestId}`,
+              entrypoint: `node /opt/evaluator/dist/application/ray/entries/jobs-retry-entry.mjs ${id} ${input.runId} ${input.requestId}`,
               entrypoint_num_cpus: 0, runtime_env: { env_vars: { EVALUATOR_JOBS_ROOT: root, EVALUATOR_JOBS_SECURITY: security,
                 EVALUATOR_JOBS_PROGRESS_ORIGIN: progressOrigin,
                 ...(process.env.EVALUATOR_PLUGIN_PATCH_PATH ? { EVALUATOR_PLUGIN_PATCH_PATH: process.env.EVALUATOR_PLUGIN_PATCH_PATH } : {}) } } });
@@ -251,11 +265,13 @@ const server = createServer(
       if (runIds.length !== 1) throw new Error("No unique saved run available");
       const runRoot = join(dir, "results", runIds[0]);
       if (action === "manifest") {
-        reply(200, { runId: runIds[0], ...(await buildFileManifest(runRoot, [])) });
+        reply(200, { runId: runIds[0], ...(await buildFileManifest(runRoot, [], undefined, false, [".solver-runtime"])) });
         return;
       }
       if (action === "file") {
-        const file = await checkedPath(runRoot, url.searchParams.get("path") ?? "");
+        const path = url.searchParams.get("path") ?? "";
+        if (path.split("/").includes(".solver-runtime")) throw new Error("Private solver inputs");
+        const file = await checkedPath(runRoot, path);
         const offset = Number(url.searchParams.get("offset") ?? 0);
         if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid offset");
         const handle = await open(file, "r");

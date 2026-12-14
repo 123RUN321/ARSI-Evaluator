@@ -20,12 +20,13 @@ function usageFrom(value: JsonValue | undefined): Usage {
 }
 
 export function consumeClaudeCode(
-  handle: ProcessHandle, context: AttemptContext, secret: string, requiredWebTools: readonly string[] = [],
+  handle: ProcessHandle, context: AttemptContext, secret: string | readonly string[], requiredWebTools: readonly string[] = [],
 ): Promise<SolveResult> {
   let result: CliEvent | undefined;
   let firstFailedResult: CliEvent | undefined;
   const turnUsages: Usage[] = [];
-  return consumeCliJsonl(handle, context, [secret], {
+  const secrets = typeof secret === "string" ? [secret] : secret;
+  return consumeCliJsonl(handle, context, secrets, {
     solver: "claudecode",
     label: "Claude Code",
     accept(event) {
@@ -63,7 +64,7 @@ export function consumeClaudeCode(
         const diagnosticResult = firstFailedResult ?? result;
         const errors = Array.isArray(diagnosticResult?.errors) ? diagnosticResult.errors.filter(item => typeof item === "string").join("\n") : "";
         const resultText = typeof diagnosticResult?.result === "string" ? diagnosticResult.result : "";
-        const diagnostic = redactDiagnostic(errors || resultText || stderr || `Claude Code exited with code ${exit.code} and signal ${exit.signal}`, [secret]);
+        const diagnostic = redactDiagnostic(errors || resultText || stderr || `Claude Code exited with code ${exit.code} and signal ${exit.signal}`, secrets);
         const status = tokenCount(diagnosticResult?.api_error_status);
         const failure = classifyError(Object.assign(new Error(diagnostic), status === null ? {} : { status }), {
           phase: "solve", component: "claudecode", fallbackCode: diagnosticResult?.is_error ? "SOLVER_RESULT_INCOMPLETE" : "SOLVER_PROCESS_CRASHED",

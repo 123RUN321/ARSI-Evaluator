@@ -25,6 +25,23 @@ export type RoleImplementations = {
   scheduler: TaskScheduler;
 };
 
+/** Issued for one solve only, never part of model configuration or Ray transport. */
+export type NativeAuthLease = {
+  files: Record<string, string>;
+  oauthToken?: string;
+  secrets: string[];
+  release(): Promise<void>;
+};
+
+export type NativeSolverBinding = {
+  model: ModelConfig;
+  auth?: never;
+  native: {
+    source: string;
+    acquire(signal: AbortSignal): Promise<NativeAuthLease>;
+  };
+};
+
 export type ServiceBinding = { model: ModelConfig; auth: RuntimeAuth };
 
 export type ReportingFactoryContext = {
@@ -52,8 +69,11 @@ export type PluginFactoryContext = {
   /** All declared services. A solver applies `solverService` from this map. */
   services: Record<string, ServiceBinding>;
   solverService?: string;
+  nativeSolver?: NativeSolverBinding;
   /** Execution placement, not a solver-specific user option. */
   environmentName?: string;
+  /** A verified runtime source retained by a previous distributed run. */
+  solverRuntimeBinding?: import("./config-transport.js").SolverRuntimeBinding;
   configDirectory: string;
   /** Local patch used to submit this run, when one was explicitly selected. */
   pluginPatchPath?: string;
