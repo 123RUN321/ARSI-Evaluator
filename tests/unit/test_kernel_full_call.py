@@ -106,6 +106,111 @@ class FullCall(unittest.TestCase):
 
 
 class RecordedTiming(unittest.TestCase):
+    def profile_replay(self, directory, session, invoke=lambda key: None):
+        from recorded_timing import measure
+
+        profiler = SimpleNamespace(
+            _ExperimentalConfig=lambda **kwargs: None,
+            AiCMetrics=SimpleNamespace(PipeUtilization=True),
+            ProfilerLevel=SimpleNamespace(Level1=True),
+            ProfilerActivity=SimpleNamespace(NPU="NPU", CPU="CPU"),
+            schedule=lambda **kwargs: kwargs,
+            profile=lambda **kwargs: session,
+            tensorboard_trace_handler=lambda dir_name: None,
+        )
+        event = SimpleNamespace(record=lambda: None, elapsed_time=lambda _: 2)
+        npu = SimpleNamespace(Event=lambda **kwargs: event, synchronize=lambda: None)
+        adapter = SimpleNamespace(layout_key=lambda _, key: key, matches_layout_kernel=lambda name, _: name == "target")
+        units = [(key, lambda: None, lambda key=key: invoke(key), lambda _: None) for key in ("x", "y")]
+        case = dict(warmup=5, repeat=20, samplesMs=[])
+        with patch.dict(sys.modules, {"torch_npu": SimpleNamespace(profiler=profiler)}):
+            measure(dict(profileLayouts=True), SimpleNamespace(npu=npu), units, adapter, None, case,
+                    None, float, Path(directory))
+        return case
+
+    def test_profiler_unavailable_on_entry_keeps_completed_replay(self):
+        import tempfile
+
+        @contextlib.contextmanager
+        def unsupported():
+            raise NotImplementedError("profiling unsupported")
+            yield
+
+        with tempfile.TemporaryDirectory() as directory:
+            case = self.profile_replay(directory, unsupported())
+        self.assertEqual(case["layoutTrace"], {"status": "unavailable", "reason": "profiler-setup"})
+        self.assertTrue(case["precisionPassed"])
+        self.assertEqual(case["samplesMs"], [2] * 20)
+
+    def test_profiler_device_and_capture_failures_propagate(self):
+        import tempfile
+
+        @contextlib.contextmanager
+        def capture(failure):
+            if failure == "start":
+                raise RuntimeError("device failed to start")
+            yield SimpleNamespace(step=lambda: None)
+            raise NotImplementedError("capture failed on exit")
+
+        for stage, error in (("start", RuntimeError), ("exit", NotImplementedError)):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaisesRegex(error, stage):
+                    self.profile_replay(directory, capture(stage))
+
+    def test_layout_trace_requires_one_match_in_each_invocation(self):
+        import hashlib
+        import json
+        import tempfile
+
+        def run(directory, first, second, missing_trace=False):
+            kernels = {"x": first, "y": second}
+            rows = ["Device_id,Stream ID,Name,Start Time(us),Duration(us)\n"]
+            events = []
+            step = None
+
+            def advance():
+                nonlocal step
+                events.append(dict(ph="X", name=f"ProfilerStep#{step}", pid=1, tid=1, ts=100 * step, dur=100))
+                step += 1
+
+            def launch(key):
+                if step is None:
+                    return
+                for stream, start, duration in kernels[key]:
+                    seq = len(rows)
+                    rows.append(f"0,{stream},target,{start},{duration}\n")
+                    events.extend([
+                        dict(ph="X", name="target", pid=2, tid=stream, ts=start, dur=duration),
+                        dict(ph="s", name="torch_to_npu", pid=1, tid=1, ts=100 * step + seq, id=seq),
+                        dict(ph="f", name="torch_to_npu", pid=2, tid=stream, ts=start, id=seq),
+                    ])
+
+            @contextlib.contextmanager
+            def capture():
+                nonlocal step
+                step = 0
+                yield SimpleNamespace(step=advance)
+                root = Path(directory) / "recorded-layouts"
+                (root / "kernel_details.csv").write_text(rows[0] + "".join(reversed(rows[1:])))
+                if not missing_trace:
+                    (root / "trace_view.json").write_text(json.dumps(events))
+
+            return self.profile_replay(directory, capture(), launch)
+
+        first, second = (7, 110, 6), (7, 310, 9)
+        for scenario in [([first, second], []), ([first], []), ([first], [first]),
+                         ([first], [(8, 310, 9)]), ([first], [(7, 310, "nan")]), ([first], [second], True)]:
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                case = run(directory, *scenario)
+                self.assertEqual(case["layoutTrace"], {"status": "unavailable", "reason": "trace-association"})
+                self.assertTrue(all("deviceTrace" not in row for row in case["layouts"]))
+                self.assertEqual(case["samplesMs"], [2] * 20)
+        with tempfile.TemporaryDirectory() as directory:
+            case = run(directory, [first], [second])
+            raw = (Path(directory) / "recorded-layouts" / "kernel_details.csv").read_bytes()
+            self.assertEqual(case["layoutTrace"], {"status": "completed", "sha256": hashlib.sha256(raw).hexdigest()})
+            self.assertEqual([row["deviceTrace"]["durationUs"] for row in case["layouts"]], [6, 9])
+
     def test_optional_profiler_isolated_from_scoring_and_device_failure(self):
         import tempfile
         from recorded_timing import measure
@@ -139,22 +244,6 @@ class RecordedTiming(unittest.TestCase):
                 run(fault)
             del adapter.layout_key
             self.assertEqual(run(lambda: None)["layoutUnavailable"], "unsupported-layout")
-
-    def test_requires_one_stream_and_unambiguous_representatives(self):
-        import tempfile
-        from recorded_timing import _trace_rows
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "kernel_details.csv"
-            header = "Name,Stream ID,Start Time(us),Duration(us),aiv_vec_ratio\n"
-            first = "target,1,3,9,0.7\n"
-            matches = lambda name, kind: name == "target"
-            path.write_text(header + first + "reset,2,1,8,0\ntarget,1,2,6,0.2\n")
-            self.assertEqual([row["durationUs"] for row in _trace_rows(path, matches, 2)], [6, 9])
-            for extra in ["", first, "target,2,4,6,0.3\n", "target,1,4,nan,0.3\n"]:
-                path.write_text(header + first + extra)
-                with self.assertRaises(ValueError):
-                    _trace_rows(path, matches, 2)
-
 
     def test_interleaves_verified_calls_and_diagnoses_only_representatives(self):
         from recorded_timing import measure

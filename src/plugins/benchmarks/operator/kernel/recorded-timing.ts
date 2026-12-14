@@ -76,15 +76,21 @@ export function recordedEvidence(result: Record<string, unknown>, ids: string[],
     invalid("layout trace");
   const layouts = () => {
     if (!Array.isArray(result.layouts) || result.layouts.length > 64) invalid("layout groups");
+    const positions = new Map(ids.map((id, index) => [id, index]));
     const groups = result.layouts.map(raw => {
       const row = expectRecord(raw, "layout");
       const key = expectNonEmptyString(row.key, "layout.key");
       if (key.length > 256 || layoutKeys.has(key)) invalid("layout key");
       layoutKeys.add(key);
       if (!Array.isArray(row.invocationIds) || !row.invocationIds.length) invalid("layout IDs");
+      // 同一布局可在录制序列中多次出现，组内必须保留原始相对顺序。
+      let previous = -1;
       const invocationIds = row.invocationIds.map(rawId => {
         const id = expectNonEmptyString(rawId, "layout invocation");
-        if (used.has(id) || !ids.includes(id)) invalid("layout coverage");
+        const position = positions.get(id);
+        if (used.has(id) || position === undefined) invalid("layout coverage");
+        if (position <= previous) invalid("layout invocation order");
+        previous = position;
         used.add(id);
         return id;
       });

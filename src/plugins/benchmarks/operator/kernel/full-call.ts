@@ -11,7 +11,7 @@ type ExpectedReplay = {
 };
 
 /** Only confirmed precision failures are scored. Unusable replay or timing evidence is an evaluation failure. */
-export function kernelFullCallVerdict(value: unknown, expected: ExpectedReplay, request?: { recordedTiming?: unknown; hashes: Record<string, string> }): VerifyResult {
+export function kernelFullCallVerdict(value: unknown, expected: ExpectedReplay, request?: { recordedTiming?: unknown; hashes: Record<string, string> }) {
   const record = expectRecord(value, "full-call result");
   const { candidateSha256, referenceKind, ...protocol } = expected;
   if (record.operation !== "full-call" || record.candidateSha256 !== candidateSha256 || record.referenceKind !== referenceKind ||
@@ -65,5 +65,5 @@ export function kernelFullCallVerdict(value: unknown, expected: ExpectedReplay, 
       ...protocol, invocationIds, precisionPassed: valid, environment, samplesMs, meanMs, ...evidence,
       ...(candidateAbiFailure && { candidateAbiFailure }),
     },
-  } };
+  } } satisfies VerifyResult;
 }

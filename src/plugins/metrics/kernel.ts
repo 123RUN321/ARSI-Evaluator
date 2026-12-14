@@ -67,16 +67,21 @@ export class KernelMetrics implements Metrics {
     const rows = records.map(record => {
       const details = record.verdict?.details;
       const d = details && typeof details === "object" && !Array.isArray(details) ? details : {};
-      const fullCall = d.protocol === "kernel-full-call/v1";
-      const duration = fullCall ? object(d.fullCall).meanMs : d.candidateMs;
+      // 离线重建也以录制回执为准，旧快照的外层状态和耗时可能只反映严格验收。
+      const recorded = d.protocol === "kernel-v1" && d.recordedTiming !== undefined ? object(d.recordedTiming) : null;
+      const fullCall = d.protocol === "kernel-full-call/v1" || recorded !== null;
+      const timing = recorded ?? d;
+      const duration = fullCall ? object(timing.fullCall).meanMs : d.candidateMs;
       const valid = isEvaluationComplete(record) && (d.protocol === "kernel-v1" || d.protocol === "kernel-bench/v1" || fullCall);
       const timingOnly = d.protocol === "kernel-bench/v1";
-      const speedup = valid && record.verdict?.passed === true && typeof d.speedup === "number" && Number.isFinite(d.speedup) && d.speedup > 0 ? d.speedup : null;
+      const speedup = !fullCall && valid && record.verdict?.passed === true && typeof d.speedup === "number" && Number.isFinite(d.speedup) && d.speedup > 0 ? d.speedup : null;
       const profiling = summarizeProfiling(d.profiling);
       const safeAttempt = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(record.key.attemptId) && !record.key.attemptId.endsWith(".");
-      return { taskId: record.key.taskId, operation: d.operation ?? null, timingScope: d.timingScope ?? null, valid,
+      return { taskId: record.key.taskId, operation: d.operation ?? null, timingScope: timing.timingScope ?? null, valid,
         passed: record.evaluationKind === "performance" ? null : valid && record.verdict?.passed === true,
-        referenceKind: d.referenceKind ?? null, status: d.status ?? record.executionStatus,
+        referenceKind: d.referenceKind ?? null,
+        status: recorded && valid ? (record.verdict?.passed ? "passed" : "incorrect") : d.status ?? record.executionStatus,
+        ...(recorded && { error: recorded.error ?? null }),
         referenceMs: speedup === null ? null : d.referenceMs ?? null,
         candidateMs: valid && (timingOnly || (fullCall && record.verdict?.passed) || speedup !== null) && typeof duration === "number" &&
           Number.isFinite(duration) && duration > 0 ? duration : null, speedup,

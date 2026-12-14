@@ -3,10 +3,12 @@
 
 import csv
 import hashlib
+import io
 import math
 import os
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 
@@ -58,17 +60,35 @@ def _diagnose(torch, groups, warmup, repeat, positive):
     return rows
 
 
-def _trace_rows(path, matches, count):
+def _trace_rows(data, trace, matches, count):
     """只接受同一流、顺序可辨且与各代表调用一一对应的设备记录。"""
-    with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = [row for row in csv.DictReader(handle) if matches(row.get("Name", ""), row.get("Type", ""))]
-    streams = {row.get("Stream ID", row.get("Stream Id")) for row in rows}
-    times = [float(row["Start Time(us)"]) for row in rows]
-    if (len(rows) != count or len(streams) != 1 or not all(streams) or len(set(times)) != count
-            or not all(map(math.isfinite, times))):
+    from timing_evidence import associate_steps
+
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), strict=True)
+    if not reader.fieldnames or len(set(reader.fieldnames)) != len(reader.fieldnames):
+        raise ValueError("Invalid profiler columns")
+    records = list(reader)
+    if any(None in row or None in row.values() for row in records):
+        raise ValueError("Incomplete profiler row")
+    # 先关联全部设备行以排除复位，再取原始 CSV 的可选指标。无法唯一定位时不按时间猜测。
+    launches = associate_steps(records, trace, count, prepared=True)
+    raw = {(row["Stream ID"].strip(), float(row["Start Time(us)"])): row for row in records}
+    if len(raw) != len(records) or any(not math.isfinite(start) for _, start in raw):
+        raise ValueError("Ambiguous device timestamps")
+    rows = {}
+    for launch in launches:
+        row = raw[launch["stream"], launch["startUs"]]
+        if not matches(row["Name"], row.get("Type", "")):
+            continue
+        step = launch["step"]
+        if step in rows:
+            raise ValueError("Multiple matching kernels for one representative")
+        rows[step] = row
+    if len(rows) != count or len({row["Stream ID"].strip() for row in rows.values()}) != 1:
         raise ValueError("Ambiguous representative launches")
     result = []
-    for _, row in sorted(zip(times, rows), key=lambda pair: pair[0]):
+    for step in range(count):
+        row = rows[step]
         duration = float(row["Duration(us)"])
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError("Invalid representative device time")
@@ -96,24 +116,34 @@ def _profile(torch, layouts, units, matches, directory):
                                                l2_cache=False, data_simplification=False)
         directory.mkdir()
         session = profiler.profile(
-            activities=[profiler.ProfilerActivity.NPU],
+            activities=[profiler.ProfilerActivity.NPU, profiler.ProfilerActivity.CPU],
+            schedule=profiler.schedule(wait=0, warmup=0, active=2 * len(layouts), repeat=1),
             experimental_config=config,
             on_trace_ready=profiler.tensorboard_trace_handler(dir_name=os.path.relpath(directory)),
         )
-    except (ImportError, AttributeError, TypeError, NotImplementedError, OSError):
+    except (ImportError, AttributeError, TypeError, NotImplementedError):
         return {"status": "unavailable", "reason": "profiler-setup"}
-    with session as prof:
+    with ExitStack() as stack:
+        try:
+            prof = stack.enter_context(session)
+        except (ImportError, NotImplementedError):
+            return {"status": "unavailable", "reason": "profiler-setup"}
         for layout in layouts:
             reset, invoke = callbacks[layout["representative"]]
+            # 分离复位与实际调用的启动流，避免一组多发、另一组漏发时总数仍吻合。
             reset()
+            torch.npu.synchronize()
+            prof.step()
             invoke()
-        torch.npu.synchronize()
-        prof.step()
+            torch.npu.synchronize()
+            prof.step()
     try:
-        trace, = directory.rglob("kernel_details.csv")
-        observations = _trace_rows(trace, matches, len(layouts))
-        checksum = hashlib.sha256(trace.read_bytes()).hexdigest()
-    except (ValueError, KeyError, OSError, TypeError, csv.Error):
+        kernels, = directory.rglob("kernel_details.csv")
+        trace, = directory.rglob("trace_view.json")
+        data = kernels.read_bytes()
+        observations = _trace_rows(data, trace.read_bytes(), matches, len(layouts))
+        checksum = hashlib.sha256(data).hexdigest()
+    except (ValueError, KeyError, AttributeError, OSError, TypeError, csv.Error):
         return {"status": "unavailable", "reason": "trace-association"}
     for layout, row in zip(layouts, observations):
         layout["deviceTrace"] = row

@@ -305,6 +305,15 @@ export class KernelBenchmark implements Benchmark {
     const recorded = replayVerdict(await this.backend.execute({ ...request, operation: "full-call" }, session, active));
     if (!strict.details || typeof strict.details !== "object" || Array.isArray(strict.details))
       throw new Error("Missing strict evidence");
-    return { ...recorded, details: { ...strict.details, recordedTiming: recorded.details } };
+    // 严格验收的单场景耗时仅供诊断。录制调用没有同口径的参考耗时。
+    const { assessment, hotspots, profiling, profilingRequested, ...strictTiming } = strict.details;
+    const replay = recorded.details;
+    return { ...recorded, details: {
+      protocol: "kernel-v1", operation: this.config.operation, candidateSha256: replay.candidateSha256, referenceKind: replay.referenceKind,
+      ...(assessment && { assessment }), ...(hotspots && { hotspots }),
+      ...(profilingRequested && { profilingRequested }), ...(profiling && { profiling }),
+      status: recorded.passed ? "passed" : "incorrect", error: replay.error, timingScope: replay.timingScope,
+      candidateMs: replay.fullCall.meanMs, referenceMs: null, speedup: null, strictTiming, recordedTiming: replay,
+    } };
   }
 }
