@@ -1,0 +1,179 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""录制调用的交错计时和独立布局诊断。"""
+
+import csv
+import hashlib
+import math
+import os
+import tempfile
+import time
+from pathlib import Path
+
+
+def _window(torch, units, positive):
+    start, end = (torch.npu.Event(enable_timing=True) for _ in range(2))
+    start.record()
+    for _, reset, invoke, _ in units:
+        reset()
+        invoke()
+    end.record()
+    torch.npu.synchronize()
+    return positive(start.elapsed_time(end))
+
+
+def _groups(units, key_for):
+    groups = {}
+    for unit in units:
+        key = key_for(unit[0])
+        if not isinstance(key, str) or not key.strip() or len(key) > 256:
+            raise ValueError("Expected a nonempty layout key up to 256 characters")
+        groups.setdefault(key, []).append(unit)
+    if len(groups) > 64:
+        raise ValueError("Too many distinct replay layouts")
+    return groups
+
+
+def _diagnose(torch, groups, warmup, repeat, positive):
+    rows = []
+    for key, members in groups.items():
+        ident, reset, invoke, _ = members[0]
+        samples = []
+        for index in range(warmup + repeat):
+            torch.npu.synchronize()
+            before = time.perf_counter_ns()
+            reset()
+            torch.npu.synchronize()
+            reset_us = (time.perf_counter_ns() - before) / 1000
+            start, end = (torch.npu.Event(enable_timing=True) for _ in range(2))
+            start.record()
+            before = time.perf_counter_ns()
+            invoke()
+            submit_us = (time.perf_counter_ns() - before) / 1000
+            end.record()
+            torch.npu.synchronize()
+            if index >= warmup:
+                samples.append(dict(resetUs=reset_us, submitUs=submit_us,
+                                    deviceUs=positive(start.elapsed_time(end)) * 1000))
+        rows.append(dict(key=key, invocationIds=[u[0] for u in members], representative=ident, samples=samples))
+    return rows
+
+
+def _trace_rows(path, matches, count):
+    """只接受同一流、顺序可辨且与各代表调用一一对应的设备记录。"""
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        rows = [row for row in csv.DictReader(handle) if matches(row.get("Name", ""), row.get("Type", ""))]
+    streams = {row.get("Stream ID", row.get("Stream Id")) for row in rows}
+    times = [float(row["Start Time(us)"]) for row in rows]
+    if (len(rows) != count or len(streams) != 1 or not all(streams) or len(set(times)) != count
+            or not all(map(math.isfinite, times))):
+        raise ValueError("Ambiguous representative launches")
+    result = []
+    for _, row in sorted(zip(times, rows), key=lambda pair: pair[0]):
+        duration = float(row["Duration(us)"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("Invalid representative device time")
+        values = {"durationUs": duration}
+        for name in ("aiv_time(us)", "aiv_vec_ratio", "aiv_scalar_ratio", "aiv_mte2_ratio", "aiv_mte3_ratio"):
+            if row.get(name) in (None, "", "N/A"):
+                continue
+            value = float(row[name])
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Invalid representative metric")
+            values[name] = value
+        result.append(values)
+    return result
+
+
+def _profile(torch, layouts, units, matches, directory):
+    """计时完成后才按代表顺序采集一次设备轨迹，缺失证据不参与选优。"""
+    callbacks = {unit[0]: unit[1:3] for unit in units}
+    # 仅对采集能力缺失降级。进入采集窗口后的设备错误必须向上传递。
+    try:
+        from torch_npu import profiler
+
+        config = profiler._ExperimentalConfig(aic_metrics=profiler.AiCMetrics.PipeUtilization,
+                                               profiler_level=profiler.ProfilerLevel.Level1,
+                                               l2_cache=False, data_simplification=False)
+        directory.mkdir()
+        session = profiler.profile(
+            activities=[profiler.ProfilerActivity.NPU],
+            experimental_config=config,
+            on_trace_ready=profiler.tensorboard_trace_handler(dir_name=os.path.relpath(directory)),
+        )
+    except (ImportError, AttributeError, TypeError, NotImplementedError, OSError):
+        return {"status": "unavailable", "reason": "profiler-setup"}
+    with session as prof:
+        for layout in layouts:
+            reset, invoke = callbacks[layout["representative"]]
+            reset()
+            invoke()
+        torch.npu.synchronize()
+        prof.step()
+    try:
+        trace, = directory.rglob("kernel_details.csv")
+        observations = _trace_rows(trace, matches, len(layouts))
+        checksum = hashlib.sha256(trace.read_bytes()).hexdigest()
+    except (ValueError, KeyError, OSError, TypeError, csv.Error):
+        return {"status": "unavailable", "reason": "trace-association"}
+    for layout, row in zip(layouts, observations):
+        layout["deviceTrace"] = row
+    return {"status": "completed", "sha256": checksum}
+
+
+def _incumbent(spec, adapter, problem, case, load, directory, torch):
+    path = Path(spec["source"])
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != spec["sha256"]:
+        raise ValueError("Incumbent source digest mismatch")
+    # 两个共享库不能以相同的全局入口执行，否则可能测到同一实现。
+    source = adapter.isolate_incumbent(raw.decode("utf-8"))
+    if not isinstance(source, str) or not source.strip() or source.encode() == raw:
+        raise ValueError("Replay adapter must isolate incumbent symbols")
+    private = Path(directory) / "incumbent.py"
+    private.write_text(source, encoding="utf-8")
+    incumbent = load(private, private.parent)
+    units = list(adapter.prepare_calls(incumbent, problem, case_id=case["caseId"], seed=case["seed"],
+                                       rtol=case["rtol"], atol=case["atol"]))
+    if [u[0] for u in units] != case["invocationIds"]:
+        raise ValueError("Incumbent replay order mismatch")
+    for _, reset, invoke, verify in units:
+        reset()
+        result = invoke()
+        torch.npu.synchronize()
+        verify(result)
+    return units, hashlib.sha256(source.encode()).hexdigest()
+
+
+def measure(options, torch, units, adapter, problem, case, load, positive, profile_root=Path(".")):
+    """只有当前版本和候选各自的全量精度检查通过后才进入交错测量。"""
+    spec = options.get("incumbent")
+    with tempfile.TemporaryDirectory() as directory:
+        arms = {"B": units}
+        if spec:
+            arms["A"], runtime_hash = _incumbent(spec, adapter, problem, case, load, directory, torch)
+            case["paired"] = {k: spec[k] for k in ("measurementRef", "candidateRef", "sha256")}
+            case["paired"].update(runtimeSha256=runtime_hash, order=[], warmupOrder=[], samplesMs=[], warmupSamplesMs=[])
+        case["warmupSamplesMs"] = []
+        torch.npu.synchronize()
+        for count, samples, sequence in ((case["warmup"], "warmupSamplesMs", "warmupOrder"),
+                                         (case["repeat"], "samplesMs", "order")):
+            for index in range(count):
+                order = "AB" if index % 2 == 0 else "BA"
+                if spec:
+                    case["paired"][sequence].append(order)
+                for arm in order if spec else "B":
+                    target = case if arm == "B" else case["paired"]
+                    target[samples].append(_window(torch, arms[arm], positive))
+        for item in [case, case["paired"]] if spec else [case]:
+            item["meanMs"] = sum(item["samplesMs"]) / case["repeat"]
+        if options["profileLayouts"]:
+            try:
+                groups = _groups(units, lambda ident: adapter.layout_key(problem, ident))
+            except (AttributeError, TypeError, ValueError, LookupError):
+                case.update(precisionPassed=True, layoutUnavailable="unsupported-layout")
+                return
+            case["layouts"] = _diagnose(torch, groups, case["warmup"], case["repeat"], positive)
+            if hasattr(adapter, "matches_layout_kernel"):
+                case["layoutTrace"] = _profile(torch, case["layouts"], units, adapter.matches_layout_kernel,
+                                               profile_root / "recorded-layouts")
+        case["precisionPassed"] = True

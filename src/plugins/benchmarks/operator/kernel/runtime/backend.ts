@@ -16,7 +16,7 @@ export type KernelExecutionOptions = {
 /** Hardware execution only; the benchmark owns task identity and verdicts. */
 export interface KernelBackend {
   environment(): Record<string, string>;
-  runtimeFiles(): { path: string; origin: string }[];
+  runtimeFiles(recordedTiming?: boolean): { path: string; origin: string }[];
   execute(request: KernelRequest, session: EnvironmentSession, signal: AbortSignal): Promise<unknown>;
 }
 

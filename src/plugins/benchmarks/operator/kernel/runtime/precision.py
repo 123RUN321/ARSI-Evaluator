@@ -209,7 +209,7 @@ def bench(request, profile_root):
     return {"status": "completed", "error": "", "candidateMs": candidate_ms}
 
 
-def full_call(request):
+def full_call(request, profile_root=Path(".")):
     """Replay a prepared task case within one NPU event window per complete round."""
     verify_hashes(request["hashes"])
     import torch
@@ -255,6 +255,12 @@ def full_call(request):
                 verify(result)
             except AssertionError as exc:
                 return {"status": "incorrect", "error": f"{name}: {exc}", "fullCall": case}
+        if "recordedTiming" in request:
+            timer = load_module(Path(__file__).with_name("recorded_timing.py"), "kernel_recorded_timing")
+            timer.measure(request["recordedTiming"], torch, units, adapter, problem, case, load_task_module,
+                          positive_measurement, profile_root)
+            verify_hashes(request["hashes"])
+            return {"status": "passed", "error": "", "fullCall": case}
         torch.npu.synchronize()
         samples = []
         for index in range(case["warmup"] + case["repeat"]):
@@ -275,7 +281,7 @@ def evaluate(request, profile_root=Path(".")):
     """Run evaluation by default, correctness only, or candidate-only timing."""
     operation = request.get("operation", "evaluate")
     if operation == "full-call":
-        return full_call(request)
+        return full_call(request, profile_root)
     if operation == "bench":
         return bench(request, profile_root)
     if operation not in ("evaluate", "precision"):

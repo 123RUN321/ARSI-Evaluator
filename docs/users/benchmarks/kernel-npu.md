@@ -286,3 +286,13 @@ Each round uses one pair of NPU events around all resets and invocations. `verdi
 RSI's `application.kernel` seals candidate source, `proposer.operator` generates changes, and `evaluator.operatorbench` invokes `Evaluator.run()` using the kernel benchmark and kernel-replay solver. RSI installs the pinned `arsi-evaluator` SDK and selects the same benchmark operations through experiment configuration. Measurement evidence links to the saved native result and verifier artifacts; evidence availability and calibration label confidence separately from candidate generation.
 
 The SDK owns runtime assets, dependencies and prepare/build. Use the SDK package exports for contract and timing validation. An installed-consumer test can prove packaging and software integration without proving NPU correctness or performance; those require a real device run.
+
+## Optional recorded timing
+
+A single-file Ascend C task with a locked replay adapter can set `recordedTiming: { profileLayouts: true }` on its manifest entry. For evaluate, a passing strict assessment starts an independent full-call worker in the same session and exposes its verdict under `details.recordedTiming`. For full-call, evidence is under `details.fullCall`. The adapter supplies `layout_key(problem, invocation_id)` to group recorded calls by layout. The first call per group is timed separately after scoring. Disable layout diagnostics with `profileLayouts: false`.
+
+For paired runs, add `incumbent: { source: incumbent.py, measurementRef: m1, candidateRef: c1 }` inside recordedTiming. The locked adapter must implement `isolate_incumbent(source)` to return equivalent code with distinct global symbols. Both versions must pass all calls in identical order. AB and BA alternate, restarting with AB for measured pairs. Output reset is inside each window. Compare the candidate mean with the incumbent mean in this receipt. Do not compare it with the previous run.
+
+Missing or unsupported layout keys set `layoutUnavailable`. Missing profiler support during setup sets `layoutTrace.status` to `unavailable`. Both preserve completed timing samples. A device failure while replaying a call still fails evaluation.
+
+When layout diagnostics are enabled, the adapter may define `matches_layout_kernel(name, kind)` to filter an additional NPU profiler trace. Each representative must match exactly one device kernel. Association requires a single stream and distinct timestamps. Ambiguous traces produce `layoutTrace.status` of `unavailable`. Device errors still fail evaluation.

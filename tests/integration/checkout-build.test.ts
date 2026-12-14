@@ -23,7 +23,7 @@ async function fixture(): Promise<string> {
   await cp(new URL("../../src/plugins/benchmarks/agent-harness/definitions/scoring/", import.meta.url), join(root, "src/plugins/benchmarks/agent-harness/definitions/scoring"), { recursive: true });
   await cp(new URL("../../src/plugins/benchmarks/agent-harness/definitions/officeqa-pro-v2/runtime/", import.meta.url), join(root, "src/plugins/benchmarks/agent-harness/definitions/officeqa-pro-v2/runtime"), { recursive: true });
   await mkdir(join(root, "src/plugins/benchmarks/operator/kernel/runtime"), { recursive: true });
-  for (const name of ["precision.py", "replay_contract.py", "timing.py", "msprof_replay.py", "strict.py", "timing_evidence.py"])
+  for (const name of ["precision.py", "replay_contract.py", "timing.py", "msprof_replay.py", "strict.py", "timing_evidence.py", "recorded_timing.py"])
     await writeFile(join(root, "src/plugins/benchmarks/operator/kernel/runtime", name), "# packaged worker fixture\n");
   await writeFile(join(root, "src/cli.ts"), "fixture");
   await writeFile(join(root, "src/plugins/benchmarks/agent-harness/profiles/fixture.yaml"), "id: fixture\n");

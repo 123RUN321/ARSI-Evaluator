@@ -38,3 +38,52 @@ const python = process.platform === "win32" ? "python" : "python3";
 test.skipIf(spawnSync(python, ["--version"]).status !== 0)("whole-call NPU timing includes output reset and checks the recorded precision cases", () => {
   execFileSync(python, [fileURLToPath(new URL("./test_kernel_full_call.py", import.meta.url))], {timeout: 5000});
 });
+
+test("paired timing checks ordered windows, identity, layout coverage and independent means", () => {
+  const source = "data/incumbent.py";
+  const incumbent = { source, measurementRef: "m1", candidateRef: "c1", sha256: "c".repeat(64) };
+  const request = { recordedTiming: { profileLayouts: true, incumbent }, hashes: { [source]: incumbent.sha256 } };
+  const expected = { caseId: "case", seed: 3, warmup: 1, repeat: 2, rtol: .001, atol: .001,
+    candidateSha256: "a".repeat(64), replaySha256: "b".repeat(64), referenceKind: "pytorch" };
+  const paired = { ...incumbent, runtimeSha256: "d".repeat(64), order: ["AB", "BA"], warmupOrder: ["AB"],
+    warmupSamplesMs: [7], samplesMs: [4, 6], meanMs: 5 };
+  const layouts = [{ key: "wide", representative: "x", invocationIds: ["x", "y"],
+    samples: [1, 2].map(deviceUs => ({ deviceUs, resetUs: 0, submitUs: 1 })) }];
+  const fullCall = { ...expected, paired, layouts, precisionPassed: true, invocationIds: ["x", "y"],
+    warmupSamplesMs: [9], samplesMs: [2, 4], meanMs: 3, environment: {
+      python: "v", torch: "v", torchNpu: "v", triton: null, cann: "v", driver: "v", device: "npu", visibleDevices: "0" } };
+  const check = (patch: object) => kernelFullCallVerdict({ ...expected, operation: "full-call", error: "",
+    timingScope: "all-invocations-npu-events", status: "passed", fullCall: { ...fullCall, ...patch } }, expected, request);
+  expect(check({})).toMatchObject({ details: { fullCall: { meanMs: 3, paired: { meanMs: 5 }, layouts } } });
+  const layoutTrace = { status: "completed", sha256: "f".repeat(64) };
+  const traced = [{ ...layouts[0], deviceTrace: { durationUs: 6, aiv_vec_ratio: 0.75 } }];
+  expect(check({ layoutTrace, layouts: traced })).toMatchObject({ details: { fullCall: { layoutTrace, layouts: traced } } });
+  expect(check({ layoutTrace: {status:"unavailable",reason:"profiler-setup"} }).passed).toBe(true);
+  expect(check({ layouts:undefined, layoutUnavailable:"unsupported-layout" }).passed).toBe(true);
+  expect(() => check({ layoutUnavailable:"unsupported-layout" })).toThrow();
+  expect(() => check({ layoutTrace })).toThrow();
+  expect(() => check({ layouts: traced })).toThrow();
+  expect(() => check({ layoutTrace, layouts: [{ ...layouts[0], deviceTrace: { durationUs: -1 } }] })).toThrow();
+  for (const patch of [{ order: ["AB", "AB"] }, { sha256: "bad" }, { measurementRef: "other" },
+    { samplesMs: [3] }, { meanMs: 7 }, { samplesMs: [0, 10] }])
+    expect(() => check({ paired: { ...paired, ...patch } })).toThrow();
+  for (const patch of [{ layouts: [] }, { paired: undefined }, { warmupSamplesMs: [] }])
+    expect(() => check(patch)).toThrow();
+});
+
+test("SDK exposes recorded timing without enabling it for older manifests", async () => {
+  const { parseKernelRecordedTiming } = await import("../../src/index.js");
+  expect(parseKernelRecordedTiming({profileLayouts: false})).toEqual({profileLayouts: false});
+  expect(() => parseKernelRecordedTiming({profileLayouts: "false"})).toThrow();
+});
+
+test("recorded comparisons require an isolated source outside the editable tree", () => {
+  const task = { id: "case", format: "ascendc", candidate: "src/kernel.py", candidateRoot: "src",
+    problem: "problem.py", referenceKind: "pytorch", replay: "replay.py" };
+  const parse = (source: string) => parseKernelManifest({ tasks: [{ ...task, recordedTiming: {
+    profileLayouts: false, incumbent: { source, measurementRef: "m", candidateRef: "c" } } }] });
+  expect(() => parseKernelManifest({ tasks: [{...task, files:["src/helpers.py"],
+    recordedTiming:{profileLayouts:false}}] })).toThrow(/single candidate/);
+  expect(parse("incumbent.py")[0]?.recordedTiming?.incumbent?.candidateRef).toBe("c");
+  for (const path of ["src/kernel.py", "problem.py", "../outside", "replay.py"]) expect(() => parse(path)).toThrow();
+});

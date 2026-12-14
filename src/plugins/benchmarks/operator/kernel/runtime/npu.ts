@@ -22,9 +22,10 @@ export class NpuKernelBackend implements KernelBackend {
     return { ASCEND_VISIBLE_DEVICES: String(this.config.device), ASCEND_RT_VISIBLE_DEVICES: String(this.config.device), KERNEL_NPU_DEVICE: "0" };
   }
 
-  runtimeFiles(): { path: string; origin: string }[] {
+  runtimeFiles(recordedTiming = false): { path: string; origin: string }[] {
     const asset = (name: string) => fileURLToPath(new URL(name, import.meta.url));
-    return ["precision.py", "replay_contract.py", "timing.py", "msprof_replay.py", "strict.py", "timing_evidence.py"]
+    return ["precision.py", "replay_contract.py", "timing.py", "msprof_replay.py", "strict.py", "timing_evidence.py",
+      ...(recordedTiming ? ["recorded_timing.py"] : [])]
       .map(name => ({ path: `runtime/${name}`, origin: asset(name) }));
   }
 
@@ -34,8 +35,9 @@ export class NpuKernelBackend implements KernelBackend {
       await this.collectProfiling(request, session, signal, profile);
       return profile;
     }
+    const filename = request.operation === "full-call" && request.recordedTiming ? "recorded-result.json" : "kernel-result.json";
     const handle = await session.start({ executable: this.config.python,
-      args: ["runtime/precision.py", "--output", join(session.verifierOutputDir, "kernel-result.json")], cwd: session.workdir,
+      args: ["runtime/precision.py", "--output", join(session.verifierOutputDir, filename)], cwd: session.workdir,
       inheritEnv: false, env: kernelProcessEnvironment(join(session.workdir, "runtime"), { env: this.environment() }),
       input: Buffer.from(JSON.stringify(request)), outputBufferBytes: null }, signal);
     const process = await readProcess(handle, signal, this.config.outputLimitBytes ?? null, this.config.cleanupGraceMs);
@@ -44,10 +46,10 @@ export class NpuKernelBackend implements KernelBackend {
     try { value = JSON.parse(process.stdout); }
     catch { throw new VerificationError("Kernel worker returned invalid JSON", { stderr: process.stderr }); }
     const record = expectRecord(value, "kernel result");
-    const persisted: unknown = JSON.parse(await readFile(join(session.verifierOutputDir, "kernel-result.json"), "utf8"));
+    const persisted: unknown = JSON.parse(await readFile(join(session.verifierOutputDir, filename), "utf8"));
     if (!isDeepStrictEqual(value, persisted))
       throw new VerificationError("Native kernel evidence differs from the worker result", {});
-    if (this.config.profiling.enabled && record.status === "passed")
+    if (request.operation !== "full-call" && this.config.profiling.enabled && record.status === "passed")
       await this.collectProfiling(request, session, signal, record);
     return value;
   }

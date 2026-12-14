@@ -105,5 +105,106 @@ class FullCall(unittest.TestCase):
             self.replay(prepare_override=prepare, candidate=SimpleNamespace(build=lambda: None, launch=broken))
 
 
+class RecordedTiming(unittest.TestCase):
+    def test_optional_profiler_isolated_from_scoring_and_device_failure(self):
+        import tempfile
+        from recorded_timing import measure
+
+        event = SimpleNamespace(record=lambda: None, elapsed_time=lambda _: 2)
+        npu = SimpleNamespace(Event=lambda **kwargs: event, synchronize=lambda: None)
+        adapter = SimpleNamespace(layout_key=lambda *_: "wide", matches_layout_kernel=lambda *_: True)
+        with tempfile.TemporaryDirectory() as directory:
+            def run(invoke):
+                case = dict(warmup=5, repeat=20, samplesMs=[])
+                units = [("0", lambda: None, invoke, lambda _: None)]
+                measure(dict(profileLayouts=True), SimpleNamespace(npu=npu), units, adapter, None, case,
+                        None, float, Path(directory))
+                return case
+
+            with patch.dict(sys.modules, {"torch_npu": SimpleNamespace(profiler=SimpleNamespace())}):
+                case = run(lambda: None)
+                self.assertEqual(case["layoutTrace"], {"status": "unavailable", "reason": "profiler-setup"})
+                self.assertTrue(case["precisionPassed"])
+                self.assertEqual(case["samplesMs"], [2] * 20)
+                self.assertEqual(len(case["layouts"][0]["samples"]), 20)
+            launches = 0
+
+            def fault():
+                nonlocal launches
+                launches += 1
+                if launches > 25:
+                    raise RuntimeError("device fault")
+
+            with self.assertRaisesRegex(RuntimeError, "device fault"):
+                run(fault)
+            del adapter.layout_key
+            self.assertEqual(run(lambda: None)["layoutUnavailable"], "unsupported-layout")
+
+    def test_requires_one_stream_and_unambiguous_representatives(self):
+        import tempfile
+        from recorded_timing import _trace_rows
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kernel_details.csv"
+            header = "Name,Stream ID,Start Time(us),Duration(us),aiv_vec_ratio\n"
+            first = "target,1,3,9,0.7\n"
+            matches = lambda name, kind: name == "target"
+            path.write_text(header + first + "reset,2,1,8,0\ntarget,1,2,6,0.2\n")
+            self.assertEqual([row["durationUs"] for row in _trace_rows(path, matches, 2)], [6, 9])
+            for extra in ["", first, "target,2,4,6,0.3\n", "target,1,4,nan,0.3\n"]:
+                path.write_text(header + first + extra)
+                with self.assertRaises(ValueError):
+                    _trace_rows(path, matches, 2)
+
+
+    def test_interleaves_verified_calls_and_diagnoses_only_representatives(self):
+        from recorded_timing import measure
+        import hashlib
+        import tempfile
+        events = []
+        class Event:
+            def __init__(self, **kwargs):
+                pass
+
+            def record(self):
+                pass
+
+            def elapsed_time(self, end):
+                return 2 if events[-1].startswith("A") else 1
+
+        def units(role):
+            def unit(key):
+                return (key, lambda: events.append("reset"), lambda: events.append(role + key),
+                        lambda _: events.append("verify-" + key))
+            return [unit(key) for key in ("1", "2", "3")]
+
+        torch = SimpleNamespace(npu=SimpleNamespace(Event=Event, synchronize=lambda: None))
+        adapter = SimpleNamespace(isolate_incumbent=lambda raw: raw + "#distinct",
+                                  prepare_calls=lambda *a, **kw: units("A"),
+                                  layout_key=lambda _, key: "narrow" if key == "3" else "wide")
+        case = dict(invocationIds=["1", "2", "3"], warmup=1, repeat=2, caseId="case", seed=7, rtol=.01,
+                    atol=.01, samplesMs=[])
+        with tempfile.TemporaryDirectory() as directory:
+            src = Path(directory) / "input.py"
+            src.write_text("pass")
+            spec = dict(source=str(src), sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
+                        measurementRef="m", candidateRef="c")
+            args = (dict(profileLayouts=True, incumbent=spec), torch, units("B"), adapter, None, case,
+                    lambda *_: None, precision.positive_measurement)
+            measure(*args)
+            self.assertEqual(case["meanMs"], 1)
+            self.assertEqual(case["paired"]["meanMs"], 2)
+            self.assertEqual(case["paired"]["order"], ["AB", "BA"])
+            self.assertEqual([v["invocationIds"] for v in case["layouts"]], [["1", "2"], ["3"]])
+            self.assertEqual([v for v in events if v.startswith("verify")], ["verify-1", "verify-2", "verify-3"])
+            self.assertEqual([v for v in events if v.startswith(("A", "B"))],
+                             [role + key for role in "AABABBA" for key in "123"] + ["B1"] * 3 + ["B3"] * 3)
+            adapter.prepare_calls = lambda *a, **kw: reversed(units("A"))
+            with self.assertRaisesRegex(ValueError, "order mismatch"):
+                measure(*args)
+            adapter.isolate_incumbent = lambda raw: raw
+            with self.assertRaisesRegex(ValueError, "isolate"):
+                measure(*args)
+
+
 if __name__ == '__main__':
     unittest.main()

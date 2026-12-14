@@ -13,6 +13,7 @@ import { assertKernelHardware, createKernelBackend, type KernelBackend } from ".
 import { parseKernelSeeds } from "./runtime/seeds.js";
 import { MAX_KERNEL_TIMER_MS } from "./runtime/execution.js";
 import { parseKernelContract, kernelContractDigest } from "./strict.js";
+import { parseReplayOptions } from "./recorded-timing.js";
 import { kernelFullCallVerdict } from "./full-call.js";
 import { kernelBenchVerdict, kernelVerdict, kernelProfileVerdict } from "./result.js";
 
@@ -103,7 +104,7 @@ export function parseKernelManifest(value: unknown) {
   const ids = new Set<string>();
   return m.tasks.map((value, index) => {
     const t = expectRecord(value, `tasks[${index}]`);
-    rejectUnknown(t, ["id", "problem", "candidate", "candidateRoot", "files", "referenceKind", "outputIndices", "contract", "replay", "format", "assessedHotspots"], "kernel task");
+    rejectUnknown(t, ["id", "problem", "candidate", "candidateRoot", "files", "referenceKind", "outputIndices", "contract", "replay", "format", "assessedHotspots", "recordedTiming"], "kernel task");
     if (t.format !== undefined && t.format !== "triton-ascend" && t.format !== "ascendc")
       throw new TypeError("Unknown kernel task format");
     if (t.assessedHotspots !== undefined && t.format !== "ascendc") throw new TypeError("Assessed hotspots require format ascendc");
@@ -124,7 +125,16 @@ export function parseKernelManifest(value: unknown) {
     const replay = t.replay === undefined ? undefined : relativeFile(t.replay, "replay");
     if (replay !== undefined && (replay === problem || replay === candidateRoot || replay.startsWith(`${candidateRoot}/`)))
       throw new TypeError("replay must be a separate task-owned file outside candidateRoot");
-    return { id, problem, candidate, candidateRoot, ...(t.format === undefined ? {} : { format: t.format }),
+    const recordedTiming = t.recordedTiming === undefined ? undefined : parseReplayOptions(t.recordedTiming);
+    if (recordedTiming && (!replay || t.format !== "ascendc")) throw new TypeError("recordedTiming requires Ascend C replay");
+    if (recordedTiming && files.some(f => typeof f === "string" && f.startsWith(candidateRoot + "/") && f !== candidate))
+      throw new TypeError("recordedTiming requires a single candidate file");
+    if (recordedTiming?.incumbent) {
+      const source = relativeFile(recordedTiming.incumbent.source, "incumbent.source");
+      if ([problem, replay, candidateRoot].includes(source) || source.startsWith(candidateRoot + "/") || files.includes(source))
+        throw new TypeError("Expected an independent incumbent file");
+    }
+    return { id, problem, candidate, candidateRoot, ...(recordedTiming && { recordedTiming }), ...(t.format === undefined ? {} : { format: t.format }),
       ...(t.assessedHotspots === undefined ? {} : { assessedHotspots: parseAssessmentHotspots(t.assessedHotspots) }),
       ...(replay === undefined ? {} : { replay }),
       files: files.map(f => relativeFile(f, "files")), referenceKind: t.referenceKind,
@@ -172,14 +182,14 @@ export class KernelBenchmark implements Benchmark {
     signal.throwIfAborted();
     const manifest = await readFile(this.config.manifest);
     const tasks = parseKernelManifest(JSON.parse(manifest.toString("utf8")));
-    const paths = [...new Set(tasks.flatMap(t => [t.problem, t.candidate, ...t.files, ...(t.replay ? [t.replay] : [])]))].sort();
+    const paths = [...new Set(tasks.flatMap(t => [t.problem, t.candidate, ...t.files, ...(t.replay ? [t.replay] : []), ...(t.recordedTiming?.incumbent ? [t.recordedTiming.incumbent.source] : [])]))].sort();
     const files = [{ path: "manifest.json", sha256: digest(manifest), origin: this.config.manifest }];
     for (const path of paths) {
       signal.throwIfAborted();
-      const origin = await this.dataFile(path, tasks.some(task => path.startsWith(`${task.candidateRoot}/`) || task.replay === path));
+      const origin = await this.dataFile(path, tasks.some(task => path.startsWith(`${task.candidateRoot}/`) || task.replay === path || task.recordedTiming?.incumbent?.source === path));
       files.push({ path: `data/${path}`, sha256: digest(await readFile(origin)), origin });
     }
-    for (const { path, origin } of this.backend.runtimeFiles()) {
+    for (const { path, origin } of this.backend.runtimeFiles(tasks.some(task => !!task.recordedTiming))) {
       files.push({ path, origin, sha256: digest(await readFile(origin)) });
     }
     const revision = digest(JSON.stringify(files.map(({ path, sha256 }) => ({ path, sha256 }))));
@@ -206,9 +216,12 @@ export class KernelBenchmark implements Benchmark {
     };
     const candidate = file(`data/${task.candidate}`);
     if (this.config.operation === "full-call" && task.replay === undefined) throw new Error("Full-call requires a task replay adapter");
-    const selected = [...new Set([task.problem, ...task.files, ...(task.replay ? [task.replay] : [])])].map(path => file(`data/${path}`))
+    if (task.recordedTiming && !["evaluate", "full-call"].includes(this.config.operation))
+      throw new TypeError("recordedTiming only supports evaluate and full-call");
+    const pair = task.recordedTiming?.incumbent;
+    const selected = [...new Set([...(pair ? [pair.source] : []), task.problem, ...task.files, ...(task.replay ? [task.replay] : [])])].map(path => file(`data/${path}`))
       .filter(item => item.path !== candidate.path);
-    selected.push(...this.backend.runtimeFiles().map(item => file(item.path)));
+    selected.push(...this.backend.runtimeFiles(!!task.recordedTiming).map(item => file(item.path)));
     const hashes = Object.fromEntries([...selected.map(f => [f.path, f.sha256]), [candidate.path, candidate.sha256]]);
     const candidateRoot = `data/${task.candidateRoot}`;
     const candidateTreeSha256 = task.format === "ascendc" ? digest(JSON.stringify({
@@ -231,6 +244,8 @@ export class KernelBenchmark implements Benchmark {
       verification: { ...(task.format === undefined ? {} : { format: task.format }),
         ...(task.assessedHotspots === undefined ? {} : { assessedHotspots: task.assessedHotspots }), caseId: task.id, operation: this.config.operation, candidate: candidate.path, dataRoot: "data", candidateSha256: candidate.sha256,
         candidateRoot, ...(candidateTreeSha256 && { candidateTreeSha256 }), ...(task.replay ? { replay: `data/${task.replay}` } : {}),
+        ...(task.recordedTiming && { recordedTiming: { profileLayouts: task.recordedTiming.profileLayouts,
+          ...(pair && { incumbent: { ...pair, source: "data/" + pair.source, sha256: file("data/" + pair.source).sha256 } }) } }),
         files: selected.map(f => ({ source: f.origin, target: f.path })),
         problem: `data/${task.problem}`, referenceKind: task.referenceKind, outputIndices: task.outputIndices ?? null,
         seeds: this.config.seeds, rtol: this.config.rtol, atol: this.config.atol, warmup: this.config.warmup, repeat: this.config.repeat,
@@ -274,17 +289,22 @@ export class KernelBenchmark implements Benchmark {
       await writeFile(join(session.verifierOutputDir, "kernel-profile-result.json"), JSON.stringify(verdict.details, null, 2), "utf8");
       return verdict;
     }
-    if (this.config.operation === "full-call")
-      return kernelFullCallVerdict(value, {
+    const replayVerdict = (raw: unknown) => kernelFullCallVerdict(raw, {
         caseId: String(request.caseId), seed: this.config.seeds[0]!, warmup: this.config.warmup, repeat: this.config.repeat,
         atol: this.config.atol, rtol: this.config.rtol, candidateSha256: String(request.candidateSha256),
         referenceKind: String(request.referenceKind), replaySha256: expectNonEmptyString(hashes[String(request.replay)], "replay source hash"),
-      });
+      }, request);
+    if (this.config.operation === "full-call") return replayVerdict(value);
     if (this.config.operation === "bench")
       return kernelBenchVerdict(value, String(request.candidateSha256), String(request.referenceKind));
-    return kernelVerdict(value, String(request.candidateSha256), String(request.referenceKind), candidateFiles, this.config.profiling.enabled,
+    const strict = kernelVerdict(value, String(request.candidateSha256), String(request.referenceKind), candidateFiles, this.config.profiling.enabled,
       request.contract === undefined ? undefined : { contract: parseKernelContract(request.contract), protocol: this.config }, this.config.operation,
       request.format === "ascendc" ? { caseId: String(request.caseId), seed: this.config.seeds[0]!,
         candidateTreeSha256: expectNonEmptyString(request.candidateTreeSha256, "candidate tree digest") } : undefined);
+    if (!request.recordedTiming || !strict.passed) return strict;
+    const recorded = replayVerdict(await this.backend.execute({ ...request, operation: "full-call" }, session, active));
+    if (!strict.details || typeof strict.details !== "object" || Array.isArray(strict.details))
+      throw new Error("Missing strict evidence");
+    return { ...recorded, details: { ...strict.details, recordedTiming: recorded.details } };
   }
 }

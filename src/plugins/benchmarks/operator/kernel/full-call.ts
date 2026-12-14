@@ -3,13 +3,15 @@ import { VerificationError } from "../../../../core/errors/verification-error.js
 import { expectNonEmptyString, expectRecord } from "../../../../core/validation/input.js";
 import { KERNEL_ENVIRONMENT_FIELDS } from "./strict.js";
 
+import { parseReplayOptions, recordedEvidence } from "./recorded-timing.js";
+
 type ExpectedReplay = {
   caseId: string; seed: number; warmup: number; repeat: number; rtol: number; atol: number;
   candidateSha256: string; referenceKind: string; replaySha256: string;
 };
 
 /** Only confirmed precision failures are scored. Unusable replay or timing evidence is an evaluation failure. */
-export function kernelFullCallVerdict(value: unknown, expected: ExpectedReplay): VerifyResult {
+export function kernelFullCallVerdict(value: unknown, expected: ExpectedReplay, request?: { recordedTiming?: unknown; hashes: Record<string, string> }): VerifyResult {
   const record = expectRecord(value, "full-call result");
   const { candidateSha256, referenceKind, ...protocol } = expected;
   if (record.operation !== "full-call" || record.candidateSha256 !== candidateSha256 || record.referenceKind !== referenceKind ||
@@ -49,10 +51,18 @@ export function kernelFullCallVerdict(value: unknown, expected: ExpectedReplay):
     !Number.isFinite(meanMs) || typeof result.meanMs !== "number" || !Number.isFinite(result.meanMs) ||
     Math.abs(result.meanMs - meanMs) > 1e-12 * meanMs))
     throw new VerificationError("Invalid full-call mean", {});
+  const options = request?.recordedTiming;
+  if (options === undefined && (result.paired !== undefined || result.layouts !== undefined))
+    throw new VerificationError("Unrequested recorded timing", {});
+  const configured = options === undefined ? undefined : expectRecord(options, "recordedTiming");
+  const pair = configured?.incumbent === undefined ? undefined : expectRecord(configured.incumbent, "incumbent");
+  const evidence = valid && configured && request ? recordedEvidence(result, invocationIds, expected.warmup, expected.repeat,
+    parseReplayOptions({ profileLayouts: configured.profileLayouts, ...(pair && { incumbent: {
+      candidateRef: pair.candidateRef, measurementRef: pair.measurementRef, source: pair.source } }) }), request.hashes) : {};
   return { passed: valid, score: valid ? 1 : 0, details: {
     protocol: "kernel-full-call/v1", operation: "full-call", timingScope: "all-invocations-npu-events", candidateSha256,
     referenceKind, error: record.error, fullCall: {
-      ...protocol, invocationIds, precisionPassed: valid, environment, samplesMs, meanMs,
+      ...protocol, invocationIds, precisionPassed: valid, environment, samplesMs, meanMs, ...evidence,
       ...(candidateAbiFailure && { candidateAbiFailure }),
     },
   } };
