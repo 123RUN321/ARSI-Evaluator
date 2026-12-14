@@ -54,6 +54,8 @@ export type PluginFactoryContext = {
   solverService?: string;
   /** Execution placement, not a solver-specific user option. */
   environmentName?: string;
+  /** A verified runtime source retained by a previous distributed run. */
+  solverRuntimeBinding?: import("./config-transport.js").SolverRuntimeBinding;
   configDirectory: string;
   /** Local patch used to submit this run, when one was explicitly selected. */
   pluginPatchPath?: string;

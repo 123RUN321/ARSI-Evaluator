@@ -6,9 +6,12 @@ import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startModelRelay } from "./runtimes/shared/assets/model-relay.mjs";
+import { selectedCli, recordSelectedCli } from "./runtimes/shared/assets/selected-cli.mjs";
 
 const [home, entry, ...args] = process.argv.slice(2);
+const { executable, prefix } = selectedCli(import.meta.dirname, entry, true);
 const input = JSON.parse(readFileSync(0, "utf8"));
+recordSelectedCli(import.meta.dirname, input.outputDir);
 const { apiKey, prompt, baseUrl, model, maxTokens, contextWindow, reasoningEffort, media = [] } = input;
 // The pinned CLI assumes 200K for unrecognized models without this suffix.
 // It strips the suffix before sending the model ID to the provider.
@@ -76,7 +79,7 @@ try {
   const noProxy = [env.NO_PROXY ?? env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
   if (media.length) args.push("--input-format", "stream-json");
   if (reasoningEffort !== undefined) args.push("--effort", reasoningEffort);
-  const cli = spawn(entry, args, {
+  const cli = spawn(executable, [...prefix, ...args], {
     env: {
       ...env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, ".claude"),
       ...(process.env.CLAUDE_CODE_GIT_BASH_PATH === undefined ? {} : { CLAUDE_CODE_GIT_BASH_PATH: process.env.CLAUDE_CODE_GIT_BASH_PATH }),

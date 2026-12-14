@@ -6,6 +6,8 @@
 
 实验命令复用组件注册表。宿主按展开后的组件选择分发诊断和命令预览，插件负责解释自身配置并执行探测或生成参数。[扩展 doctor 和 inspect](plugins.md#扩展-doctor-和-inspect)
 
+Solver 可提供离线运行时检查和 Ray 文件清单。运行时适配器识别来源并生成 `RuntimeInstallation`，环境负责在目标平台安装和运行探针。Ray 按内容摘要分发文件，工作节点在创建 Solver 前解析运行时来源。
+
 ## 目录职责
 
 | 位置 | 负责的行为与主要入口 |
@@ -81,6 +83,12 @@ Benchmark 准备公开输入和私有验证材料；Solver 只接收公开任务
 可选的 `Benchmark.validatePrerequisites()` 在公开任务准备完成后、分配本次执行环境前读取 Store 快照。AgentX 用它确认正式测量已落盘，再允许依赖这些结果的诊断轮执行。
 
 离线报告通过 [application/report/](../../src/application/report) 单独加载 Metrics 和 Reporter 的注册入口，读取已保存结果并调用所选组件，不加载内置组件总入口，也不重新运行 Solver。第三方报告组件通过同一个 loadPluginModule 加载，并继续检查保存的插件版本。修改证据格式时需同时检查结果读取、续跑、Metrics 和 Reporter。
+
+### Solver 运行时输入
+
+Cordis Solver 工厂注入运行时提供者。各 CLI 的 `adapter.ts` 描述来源、入口和探针，构建脚本放在自身 `assets`。共享解析逻辑按 Git 清单或目录收集文件，按需生成依赖锁。安装描述与来源记录共享一次解析，临时目录由插件生命周期释放。Pi SDK 由 SimpleAgent 和 AgentBundle 共用，Bundle 身份与 Harness 身份分别校验。
+
+提交端通过 `solverRuntimeInput` 准备运行时输入。支持版本选择的适配器在省略配置或指定 `latest` 时查询发布源，把具体版本、安装锁或源码提交一起归档。静态检查只展示选择策略，Worker、续跑和补测不再查询最新版本。可移植配置保留选择语义，归档摘要和相对入口通过 `solverRuntime` 传输。协调端和节点显式注入 `solverRuntimeBinding`。通用 `resolvePath` 只解析实验路径。运行目录保留私有归档供补测，Jobs 网关不将其作为普通报告文件下载。Worker 严格核对完整来源记录，续跑在来源与依赖相同时允许更新启动器。
 
 ## 补测、Ray 与 Docker
 

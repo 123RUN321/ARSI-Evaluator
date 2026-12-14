@@ -9,16 +9,23 @@ export const CODEBUDDY_ENTRY = "node_modules/@tencent-ai/codebuddy-code/bin/code
 export async function codeBuddyRuntimeInstallation(signal: AbortSignal): Promise<RuntimeInstallation> {
   signal.throwIfAborted();
   const patch = await lockedCliPatch("codebuddy");
+  const launcherFiles = [
+    ...taskResourceFiles(),
+    ...["launch.mjs"].map(target => ({
+      source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
+    })),
+    { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
+  ];
   return {
     id: `codebuddy:${CODEBUDDY_VERSION}:${patch.digest}`,
     cacheName: `codebuddy-${CODEBUDDY_VERSION}`,
+    launcherFiles,
     files: [
-      ...taskResourceFiles(),
-      ...patch.files,
-      ...["package.json", "package-lock.json", "launch.mjs"].map(target => ({
+      ...launcherFiles,
+      ...["package.json", "package-lock.json"].map(target => ({
         source: fileURLToPath(new URL(`./assets/${target}`, import.meta.url)), target,
       })),
-      { source: fileURLToPath(new URL("../shared/assets/model-relay.mjs", import.meta.url)), target: "runtimes/shared/assets/model-relay.mjs" },
+      ...patch.files,
     ],
     commands: [{ executable: "npm", args: ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"] }, patch.command],
     probes: [{

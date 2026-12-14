@@ -1,11 +1,12 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 import { JobsClient } from "../../src/infrastructure/ray/jobs-client.js";
+import { projectSolverRuntime, runtimeArchivePath, stageSolverRuntime } from "../../src/infrastructure/ray/solver-runtime-input.js";
 import { ProgressPublisher, parseProgressSnapshot } from "../../src/core/progress/progress-wire.js";
 import { LiveOperation } from "../../src/core/progress/live-progress.js";
 import { createGatewayCertificate } from "../fixtures/ray/gateway-certificate.js";
@@ -18,7 +19,16 @@ test.skipIf(!available)("authenticated Jobs gateway keeps previews in RAM and re
   const token = randomUUID() + randomUUID();
   await writeFile(join(security, "jobs-token"), token);
   await createGatewayCertificate(security);
-  const backend = createServer((req, res) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(req.url?.endsWith("/logs") ? { logs: "formal logs only" } : { status: "RUNNING" })); });
+  const submissions: string[] = [];
+  const backend = createServer(async (req, res) => {
+    if (req.method === "POST" && req.url?.endsWith("/api/jobs/")) {
+      const parts: Buffer[] = [];
+      for await (const chunk of req) parts.push(Buffer.from(chunk));
+      submissions.push(JSON.parse(Buffer.concat(parts).toString("utf8")).entrypoint);
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(req.url?.endsWith("/logs") ? { logs: "formal logs only" } : { status: "RUNNING" }));
+  });
   await new Promise<void>(done => backend.listen(0, "127.0.0.1", done));
   const address = backend.address(); if (!address || typeof address === "string") throw new Error("No backend port");
   let child: ChildProcess | undefined;
@@ -56,12 +66,34 @@ test.skipIf(!available)("authenticated Jobs gateway keeps previews in RAM and re
     ]) await expect(activeClient.call(`/jobs/${id}/submit`, invalid)).rejects.toMatchObject({ statusCode: 409 });
     const warmupId = randomUUID();
     await activeClient.call(`/jobs/${warmupId}/submit`, { ...submission, operation: "warmup", serviceAuth: {} });
+    const entrypoint = /^node \/opt\/evaluator\/(\S+) [0-9a-f-]+$/u.exec(submissions.at(-1) ?? "")?.[1];
+    expect(entrypoint).toBe("dist/application/ray/entries/jobs-entry.mjs");
+    await access(resolve(entrypoint!));
     const staged = JSON.parse(await readFile(join(jobs, warmupId, "input.json"), "utf8"));
     expect(staged).toMatchObject({ operation: "warmup", serviceAuth: {} });
     const warmup = { status: "ready", taskIds: ["a"], readyTaskIds: ["a"], failures: [], preparationRounds: [],
       placements: [{ taskId: "a", nodeId: "node-a" }], durationMs: 10 };
     await writeFile(join(jobs, warmupId, "warmup.json"), JSON.stringify(warmup));
     expect(await activeClient.call(`/jobs/${warmupId}/warmup`)).toEqual(warmup);
+    const candidate = join(root, "build.js");
+    await writeFile(candidate, "selected runtime contents");
+    const solver = { name: "codex", config: { runtime: { path: candidate } }, service: "default" };
+    const runtime = (await stageSolverRuntime(solver, "docker", root, () => ({
+      solverRuntimeInput: async () => ({ entry: "runtime/build.js", files: [{ source: candidate, target: "runtime/build.js" }] }),
+    }), new AbortController().signal))!;
+    try {
+      const runtimeId = randomUUID();
+      const input = { ...submission, solverRuntime: { digest: runtime.digest, entry: runtime.entry }, config: { solver: projectSolverRuntime(solver, runtime), environment: { name: "docker" } },
+        operation: "warmup", serviceAuth: {} };
+      await expect(activeClient.call(`/jobs/${runtimeId}/submit`, input)).rejects.toMatchObject({ statusCode: 409 });
+      await expect(denied.uploadSolverRuntime(runtime, new AbortController().signal)).rejects.toMatchObject({ status: 401 });
+      await Promise.all([activeClient.uploadSolverRuntime(runtime, new AbortController().signal), activeClient.uploadSolverRuntime(runtime, new AbortController().signal)]);
+      expect(await readFile(runtimeArchivePath(join(jobs, "solver-runtime-archives"), runtime.digest))).toEqual(await readFile(runtime.file));
+      await activeClient.call(`/jobs/${runtimeId}/submit`, input);
+      const portable = await readFile(join(jobs, runtimeId, "input.json"), "utf8");
+      expect(portable).toContain(runtime.digest);
+      expect(portable).not.toContain(candidate);
+    } finally { await runtime.dispose(); }
     const cleanupId = randomUUID();
     await activeClient.call(`/jobs/${cleanupId}/submit`, { ...submission, operation: "cleanup-images", serviceAuth: {}, cleanup: { all: true, execute: false } });
     const cleanup = { preview: true, nodes: [{ nodeId: "a", daemonId: "daemon-a", items: [] }] };

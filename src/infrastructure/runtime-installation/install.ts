@@ -4,7 +4,7 @@ import { redactDiagnostic } from "../../core/errors/diagnostics.js";
 import type { ErrorCode } from "../../core/errors/registry.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, win32 } from "node:path";
 import type {
@@ -97,6 +97,20 @@ export type RuntimeInventory = {
   probes: RuntimeInstallCommand[];
 };
 
+/** Identify selected input bytes independently of the Evaluator installation recipe. */
+export function runtimeSourceIdentity(
+  inventory: RuntimeInventory,
+  targets: readonly string[],
+  version?: string,
+): string {
+  const selected = new Set(targets);
+  return createHash("sha256").update(canonicalJson({
+    version: version ?? null,
+    files: inventory.files.filter(file => selected.has(file.target))
+      .map(({ target, digest, mode }) => ({ target, digest, executable: Boolean(mode & 0o111) })),
+  })).digest("hex");
+}
+
 function snapshotCommand(command: RuntimeInstallCommand): RuntimeInstallCommand {
   validateCommand(command);
   return {
@@ -125,9 +139,9 @@ export async function runtimeInventory(
   }
   const commands = installation.commands.map(snapshotCommand);
   const probes = installation.probes.map(snapshotCommand);
-  const sources = installation.files.map(file => ({ source: file.source, target: file.target }));
+  const sources = installation.files;
   const files: RuntimeFile[] = [];
-  async function scan(source: string, target: string): Promise<void> {
+  async function scan(source: string, target: string, executable = false): Promise<void> {
     signal.throwIfAborted();
     runtimeRelativePath(target);
     if (target === "state" || target.startsWith("state/")) {
@@ -144,27 +158,28 @@ export async function runtimeInventory(
     } else if (info.isFile()) {
       const hash = createHash("sha256");
       for await (const chunk of createReadStream(source, { signal })) hash.update(chunk);
-      files.push({ source, target, digest: hash.digest("hex"), mode: info.mode & 0o777 });
+      files.push({ source, target, digest: hash.digest("hex"), mode: executable ? 0o755 : info.mode & 0o777 });
     } else throw new RuntimeInstallationError("ENV_RUNTIME_INSTALL_FAILED", `runtime asset is not a file or directory: ${source}`);
   }
-  for (const file of sources) await scan(file.source, file.target);
+  for (const file of sources) await scan(file.source, file.target, file.executable);
   files.sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
-  const targets = new Set<string>();
+  const targets = new Set(files.map(file => file.target.toLowerCase()));
+  if (targets.size !== files.length)
+    throw new RuntimeInstallationError("ENV_RUNTIME_INSTALL_FAILED", "overlapping runtime asset targets");
   for (const file of files) {
     const target = file.target.toLowerCase();
-    if (
-      targets.has(target) ||
-      [...targets].some(existing => target.startsWith(`${existing}/`) || existing.startsWith(`${target}/`))
-    ) {
+    for (let index = target.indexOf("/"); index !== -1; index = target.indexOf("/", index + 1)) {
+      if (!targets.has(target.slice(0, index))) continue;
       throw new RuntimeInstallationError("ENV_RUNTIME_INSTALL_FAILED", `overlapping runtime asset target: ${file.target}`);
     }
-    targets.add(target);
   }
   const identity = createHash("sha256")
     .update(
       canonicalJson({
         id,
         platform,
+        ...(installation.dockerPlatform === undefined ? {} : { dockerPlatform: installation.dockerPlatform }),
+        ...(installation.dockerPackages === undefined ? {} : { dockerPackages: installation.dockerPackages }),
         commands: commands.map(command => ({
           executable: command.executable,
           args: command.args,
@@ -177,7 +192,7 @@ export async function runtimeInventory(
           cwd: command.cwd ?? ".",
           env: command.env ?? {},
         })),
-        files: files.map(({ target, digest, mode }) => ({ target, digest, mode })),
+        files: files.map(({ target, digest, mode }) => ({ target, digest, ...(platform === "source" ? { executable: Boolean(mode & 0o111) } : { mode }) })),
       }),
     )
     .digest("hex");
@@ -196,6 +211,7 @@ export async function copyRuntimeInventory(
     await cp(file.source, destination, { dereference: false, force: true });
     if ((await lstat(destination)).isSymbolicLink())
       throw new RuntimeInstallationError("ENV_RUNTIME_INSTALL_FAILED", "runtime asset changed to symlink during copy");
+    if (process.platform !== "win32") await chmod(destination, file.mode);
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(destination, { signal })) hash.update(chunk);
     if (hash.digest("hex") !== file.digest)
@@ -232,9 +248,10 @@ export async function runRuntimeCommand(
   root: string,
   signal: AbortSignal,
   network?: import("../../core/contracts/network.js").NetworkAccess,
+  location: "runtime" | "host" = "runtime",
 ): Promise<void> {
   const localCommand = runtimeCommand(command, root);
-  if (network) localCommand.env = network.environment("runtime", localCommand.env);
+  if (network) localCommand.env = network.environment(location, localCommand.env);
   // A portable recipe names Node; local execution uses the interpreter already
   // checked by LocalEnvironment, including Windows CreateProcess without PATH search.
   if (localCommand.executable === "node") localCommand.executable = process.execPath;

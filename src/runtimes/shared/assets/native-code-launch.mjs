@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startModelRelay } from "./model-relay.mjs";
+import { selectedCli, recordSelectedCli } from "./selected-cli.mjs";
 
 export const emit = event => writeSync(1, JSON.stringify(event) + "\n");
 
@@ -32,8 +33,7 @@ export async function* nativeMessages(source) {
 
 export async function launchCodeCli({ entry, native = false, enforceMaxTurns = false, stageImages = false, configure, run }) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-  const executable = native ? join(root, entry) : process.execPath;
-  const prefix = native ? [] : [join(root, entry)];
+  const { executable, prefix } = selectedCli(root, join(root, entry), native);
   if (process.argv[2] === "--version") {
     const result = spawnSync(executable, [...prefix, "--version"], { encoding: "utf8", windowsHide: true });
     if (result.status !== 0 || !result.stdout.trim().split(/\s+/u).includes(process.argv[3])) {
@@ -43,6 +43,7 @@ export async function launchCodeCli({ entry, native = false, enforceMaxTurns = f
   }
   const home = process.argv[2];
   const input = JSON.parse(readFileSync(0, "utf8"));
+  recordSelectedCli(root, input.outputDir);
   await mkdir(home, { recursive: true, mode: 0o700 });
   let relay;
   let resources;

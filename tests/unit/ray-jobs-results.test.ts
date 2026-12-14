@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { localizeRunPluginRuntime } from "../../src/application/ray/jobs-results.js";
+import { buildResumeSeed, localizeRunPluginRuntime } from "../../src/application/ray/jobs-results.js";
 
 const directories: string[] = [];
 
@@ -44,5 +44,13 @@ describe("localizeRunPluginRuntime", () => {
     expect(manifest.pluginRuntime.coordinatorConfigDirectory).toBe("/experiment");
     expect(manifest.pluginRuntime.patchPath).toBe(localPatchPath);
     expect(manifest.pluginRuntime.coordinatorPatchPath).toBe("/experiment/cordis.patch.yaml");
+    const { seed } = await buildResumeSeed(runDirectory);
+    expect(seed["manifest.json"]).toBeDefined();
+    const seeded = JSON.parse(seed["manifest.json"]!);
+    expect(seeded.pluginRuntime).toEqual({
+      configDirectory: "/experiment", patchPath: "/experiment/cordis.patch.yaml",
+      entries: [{ id: "fixture", name: "./plugin.js" }],
+    });
+    expect(JSON.parse(await readFile(manifestPath, "utf8"))).toEqual(manifest);
   });
 });

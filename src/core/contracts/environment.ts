@@ -19,10 +19,16 @@ export type RuntimeInstallation = {
   id: string;
   /** Local cache parent (1–48 safe lowercase characters); defaults to "runtime". Excluded from the content identity. */
   cacheName?: string;
-  files: { source: string; target: string }[];
+  /** Reusable protocol bridge assets that do not install the pinned release. */
+  launcherFiles?: { source: string; target: string }[];
+  files: { source: string; target: string; executable?: boolean }[];
   commands: RuntimeInstallCommand[];
   probes: RuntimeInstallCommand[];
   localRoot?: string;
+  /** Target restriction for an existing native artifact. */
+  dockerPlatform?: ContainerPlatform;
+  /** Build tools installed in the solver stage, excluded from the task image. */
+  dockerPackages?: string[];
 };
 
 export type RuntimeLocation = {

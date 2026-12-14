@@ -21,11 +21,11 @@ import { consumeDsh } from "./protocol.js";
 
 import { acquireRuntimeLock } from "../../infrastructure/runtime-installation/lock.js";
 import { runtimeProcessEnvironment } from "../../infrastructure/process/local.js";
-import { localDshLauncher, type LocalDsh } from "./local-runtime.js";
+import { localDshMedia, localDshLauncher, type LocalDsh } from "./local-runtime.js";
 
 import { type BundlePreparation, sameCandidate, customHomeDirectory, writeHomeConfig, claimPersistentState, preparedAttempt } from "../agentbundle/preparation-state.js";
 export async function prepareDsh(
-  preparation: BundlePreparation & { localDsh?: LocalDsh },
+  preparation: BundlePreparation & { localDsh?: LocalDsh; dshEntry?: string; dshSdkBase?: string },
   session: EnvironmentSession,
   context: AttemptContext,
   candidate: VerifiedBundle,
@@ -74,7 +74,8 @@ export async function prepareDsh(
   let state =
     configuredHome !== undefined ? await customHomeDirectory(configuredHome) : path(stateRoot, identity.slice(0, 24));
   let home = state;
-  let dsh = path(runtime.root, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
+  let dsh = preparation.dshEntry ? path(runtime.root, preparation.dshEntry)
+    : path(runtime.root, "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
   const cli = path(runtime.root, "agentbundle", "run.mjs");
   const systemEnv = local
     ? runtimeProcessEnvironment()
@@ -233,6 +234,11 @@ export async function prepareDsh(
             throw new AgentBundleError("BENCHMARK_UNSUPPORTED", `DSH multimodal input requires validated version ${DSH_VERSION}`);
           }
           requireInputModalities(input, (preparation.model.inputModalities ?? ["text"]).filter(kind => kind !== "pdf"));
+          if (local && preparation.localDsh) {
+            const { entry, version } = preparation.localDsh;
+            const { diagnostic } = await localDshMedia(entry, version);
+            if (diagnostic) throw new AgentBundleError("BENCHMARK_UNSUPPORTED", diagnostic);
+          }
           const media = await loadAttachments(input, session, { ...context, signal });
           const sdkPatch = join(context.paths.agent, "sdk.patch.yaml");
           await writeFile(sdkPatch, dshSdkPatch(profile, session.workdir));
@@ -243,7 +249,8 @@ export async function prepareDsh(
           return start({ executable: node, args: [path(runtime.root, "dsh-multimodal-runner.mjs")], cwd: session.workdir,
             env: { ...env, [DSH_AUTH_ENV]: preparation.auth.value }, inheritEnv: false,
             input: Buffer.from(JSON.stringify({ dsh, home, profile, key: context.key, patches: [...attemptOverlays, sdkOverlay],
-              moduleBase: local && preparation.localDsh ? preparation.localDsh.entry : path(runtime.root, "package.json"),
+              moduleBase: local && preparation.localDsh ? preparation.localDsh.entry
+                : path(runtime.root, preparation.dshSdkBase ?? "package.json"),
               workdir: session.workdir, outputDir: session.agentOutputDir, prompt: input.prompt, media,
               provider: preparation.model.endpoint === null ? preparation.model.provider : DSH_ENDPOINT_PROVIDER, model: preparation.model.name,
               reasoningEffort: preparation.model.reasoningEffort })), }, signal);

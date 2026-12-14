@@ -173,6 +173,7 @@ export type RunManifest = {
   /** Evaluator package and runtime identity for downstream measurement conditions. */
   identity?: RunIdentity;
   solverProvenance?: SolverProvenance;
+  solverRuntime?: { digest: string; entry: string };
   pluginVersions: Record<string, string>;
   /** Coordination diagnostics; uncollected work has no fabricated score. */
   remoteAttempts?: RemoteAttemptState[];

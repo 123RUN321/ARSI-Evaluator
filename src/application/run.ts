@@ -1,3 +1,4 @@
+import type { SolverRuntimeBinding } from "../core/contracts/config-transport.js";
 import { readFile } from "node:fs/promises";
 import { parsePluginActivations, restorePluginActivations } from "../core/plugins/activation.js";
 import { networkSecrets } from "../config/network-schema.js";
@@ -48,7 +49,7 @@ export type ExecutionOutcome = {
   secrets: string[];
 };
 
-export type LoadedExecution = { config: LoadedConfig; registry: PluginRegistry; runId?: string; plugins?: PluginActivation[] };
+export type LoadedExecution = { config: LoadedConfig; solverRuntimeBinding?: SolverRuntimeBinding; registry: PluginRegistry; runId?: string; plugins?: PluginActivation[] };
 
 type ExecutionOptions = EvaluatorRunOptions & {
   taskIds?: string[];
@@ -184,9 +185,12 @@ export async function executeExperiment(options: ExecutionOptions): Promise<Exec
         diagnose(new Error(jobs.collectionError ?? jobs.reportError ?? "Ray Jobs result collection failed"));
       }
     } else {
-      components = await createRunComponents(registry, config, dirname(file), undefined, undefined, { plugins: pluginSelections, signal });
       if (resume !== undefined) progress({ phase: "resume", message: "Locating previous run" });
       const resumeDirectory = resume === undefined ? undefined : await resolveResumeRun(experiment.output.directory, resume);
+      const solverRuntimeBinding = options.execution?.solverRuntimeBinding;
+      components = await createRunComponents(registry, config, dirname(file), undefined, undefined, { plugins: pluginSelections, signal,
+        prepareRuntime: !options.execution, ...(resumeDirectory ? { resumeDirectory } : {}),
+        ...(solverRuntimeBinding === undefined ? {} : { solverRuntimeBinding }) });
       const snapshot = await runEngine({ components, config, signal, onProgress: progress,
         ...(options.execution?.runId ? { runId: options.execution.runId } : {}),
         ...(resumeDirectory === undefined ? {} : { resumeDirectory }) });

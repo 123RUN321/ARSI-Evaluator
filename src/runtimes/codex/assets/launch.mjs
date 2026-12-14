@@ -7,9 +7,12 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { stageAttachments } from "./stage-attachments.mjs";
+import { selectedCli, recordSelectedCli } from "./runtimes/shared/assets/selected-cli.mjs";
 
 const [home, entry, ...args] = process.argv.slice(2);
+const { executable, prefix } = selectedCli(import.meta.dirname, entry);
 const input = JSON.parse(readFileSync(0, "utf8"));
+recordSelectedCli(import.meta.dirname, input.outputDir);
 const { apiKey, prompt, media = [] } = input;
 await mkdir(home, { mode: 0o700 });
 let resources;
@@ -19,7 +22,7 @@ try {
   const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: home, EVALUATOR_CODEX_API_KEY: apiKey };
   const project = args.find(arg => arg.startsWith("projects="));
   const settings = project ? ["-c", project] : [];
-  const configuredNames = () => configuredMcpNames(process.execPath, [entry], env, settings);
+  const configuredNames = () => configuredMcpNames(executable, prefix, env, settings);
   resources = await taskServers(input, false, undefined, configuredNames);
   for (const { name, url, transport } of resources.servers) {
     if (transport !== "http") throw Error("This CLI requires streamable HTTP for task MCP");
@@ -44,10 +47,10 @@ try {
   if (relay) env.NO_PROXY = env.no_proxy = noProxy;
   env.EVALUATOR_CODEX_API_KEY = cliToken;
   if (policy.skills === "disabled") {
-    const config = await disabledSkillConfig(process.execPath, [entry], env, settings);
+    const config = await disabledSkillConfig(executable, prefix, env, settings);
     args.splice(-1, 0, "-c", config);
   }
-  const cli = spawn(process.execPath, [entry, ...args], {
+  const cli = spawn(executable, [...prefix, ...args], {
     env,
     stdio: ["pipe", "inherit", "inherit"],
     windowsHide: true,

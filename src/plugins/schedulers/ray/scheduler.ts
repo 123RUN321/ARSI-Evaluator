@@ -32,6 +32,7 @@ import { runPreparationRound } from "../../../core/preparation/preparation-round
 import { preparationConcurrency } from "../../../core/preparation/preparation-timeout.js";
 import type { ImageCleanupRequest, ImageCleanupNode } from "../../../core/contracts/image-cleanup.js";
 import type { Selection } from "../../../core/contracts/config.js";
+import { projectSolverRuntime, type RuntimePayload } from "../../../infrastructure/ray/solver-runtime-input.js";
 
 export class RayScheduler implements TaskScheduler {
   readonly executionLocation = "remote" as const;
@@ -42,6 +43,7 @@ export class RayScheduler implements TaskScheduler {
   private server: Awaited<ReturnType<typeof startTransferReceiver>> | undefined;
   private packageDigest = "";
   private previous = new Map<string, AttemptKey[]>();
+  private solverRuntime: RuntimePayload | undefined;
   private readonly prepared = new Map<string, RemotePreparation>();
   constructor(
     private readonly config: RaySchedulerConfig,
@@ -104,6 +106,9 @@ export class RayScheduler implements TaskScheduler {
       throw new Error("Preparation sessions cannot admit evaluation attempts");
     }), context.onProgress);
     try {
+      const config = context.safeConfig as unknown as EffectiveConfig;
+      if (this.runtime.solverRuntimeBinding)
+        this.solverRuntime = { ...this.runtime.solverRuntimeBinding, dispose: async () => undefined };
       this.server = await startTransferReceiver({
         ...(receiver ? { receiver } : {}),
         token,
@@ -112,8 +117,8 @@ export class RayScheduler implements TaskScheduler {
         host: this.config.collector.host,
         port: this.config.collector.port,
         control: (route, body) => this.control!.handle(route, body),
+        ...(this.solverRuntime === undefined ? {} : { solverRuntime: this.solverRuntime }),
       });
-      const config = context.safeConfig as unknown as EffectiveConfig;
       this.client = this.createClient({ environment: projectPortableSelection(config.environment, "environment", this.configTransport),
         pluginVersions: context.session.pluginVersions, packageDigest: this.packageDigest });
       await this.client.start(signal);
@@ -211,8 +216,9 @@ export class RayScheduler implements TaskScheduler {
               concurrency: nodeConcurrency, defaultTimeoutSeconds: plan.preparation.defaultTimeoutSeconds,
               environmentTimeoutSeconds: preparationContext.settings?.environmentTimeoutSeconds ?? null };
             const remote = validateRemoteJob({ ...projectRemoteJob({
+      ...(this.solverRuntime ? { solverRuntime: { digest: this.solverRuntime.digest, entry: this.solverRuntime.entry } } : {}),
       ...(this.runtime.network ? { network: networkSnapshot(this.runtime.network, this.runtime.benchmarkName ?? "unknown") } : {}),
-              job: preparationJob, run: context.session, config: context.safeConfig as unknown as EffectiveConfig,
+              job: preparationJob, run: context.session, config: this.portableExperiment(context.safeConfig as unknown as EffectiveConfig),
               packageDigest: this.packageDigest, uploadEndpoint: this.collectorUrl(), previousAttempts: [],
               ...(this.configTransport ? { configTransport: this.configTransport } : {}),
             }), schemaVersion: 2, preparation }, this.configTransport);
@@ -298,10 +304,11 @@ export class RayScheduler implements TaskScheduler {
     const key = { runId: job.runId, taskId: job.taskId, attemptId: job.attemptId };
     const config = context.safeConfig as unknown as EffectiveConfig;
     const projected = projectRemoteJob({
+      ...(this.solverRuntime ? { solverRuntime: { digest: this.solverRuntime.digest, entry: this.solverRuntime.entry } } : {}),
       ...(this.runtime.network ? { network: networkSnapshot(this.runtime.network, this.runtime.benchmarkName ?? "unknown") } : {}),
       job,
       run: context.run,
-      config: { ...config, run: { ...config.run, timeoutSeconds } },
+      config: { ...this.portableExperiment(config), run: { ...config.run, timeoutSeconds } },
       packageDigest: this.packageDigest,
       uploadEndpoint: this.collectorUrl(),
       previousAttempts: this.previous.get(job.taskId) ?? [],
@@ -448,8 +455,17 @@ export class RayScheduler implements TaskScheduler {
       await this.client?.close();
     } finally {
       try { await this.server?.close(); }
-      finally { this.control?.close(); this.server = undefined; }
+      finally {
+        const source = this.solverRuntime;
+        this.solverRuntime = undefined;
+        this.control?.close();
+        this.server = undefined;
+        await source?.dispose();
+      }
     }
+  }
+  private portableExperiment(config: EffectiveConfig): EffectiveConfig {
+    return this.solverRuntime ? { ...config, solver: projectSolverRuntime(config.solver, this.solverRuntime) } : config;
   }
   private collectorUrl(): string {
     if (!this.config.collector.publicUrl) return this.server!.url;

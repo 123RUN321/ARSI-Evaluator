@@ -38,7 +38,7 @@ test("Registry disposal releases a simpleagent's staged bundle", async () => {
   const root = await mkdtemp(join(tmpdir(), "staging-lifecycle-"));
   const file = join(root, "experiment.yaml");
   await writeFile(file, stringify({ services: { default: { model: "fixture", base_url: "https://fixture.invalid", api_key: "${KEY}" } },
-    benchmark: { name: "gsm8k", solver: { name: "simpleagent", config: { bundle: { path: join(import.meta.dirname, "../fixtures/pi-bundle") } } } } }));
+    benchmark: { name: "gsm8k", solver: { name: "simpleagent", config: { runtime: { version: "1.1.0" }, bundle: { path: join(import.meta.dirname, "../fixtures/pi-bundle") } } } } }));
   const config = await loadConfig(file, {}, { KEY: "fixture-key" });
   const components = await bootstrap(config, root);
   try {
@@ -74,7 +74,7 @@ export function apply(ctx) {
     await writeFile(patch, stringify([{ insert: [{ id: "lifecycle", name: "./plugin.mjs" }] }]));
     const config = join(root, "experiment.yaml");
     await writeFile(config, stringify({ services: { default: { model: "fixture", base_url: "https://fixture.invalid" } },
-      benchmark: "fixture", output: { directory: "./results" } }));
+      benchmark: { name: "fixture", solver: { name: "kernel-replay" } }, output: { directory: "./results" } }));
     const errors: string[] = [];
     expect(await runCli(["run", config, "--patch", patch, "--api-key", "fixture-key", ...flags],
       { out() {}, error: text => { errors.push(text); } })).toBe(2);

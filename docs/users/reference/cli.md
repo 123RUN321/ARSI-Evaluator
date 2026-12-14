@@ -19,7 +19,7 @@ Each row shows the full command. Replace placeholders such as `<yaml>` with actu
 | `arsi-evaluator benchmark list` | List registered benchmark versions, defaults, and scenarios. Use `--json` for structured output. | `--json`, `--patch <path>` |
 | `arsi-evaluator benchmark info <name>` | Show details and resolved settings for each version of the named benchmark. | `--patch <path>` |
 | `arsi-evaluator init --benchmark <name> --output <yaml>` | Generate an experiment YAML from benchmark defaults. Existing destination files are preserved. | `--patch <path>` |
-| `arsi-evaluator inspect <yaml>` | Print resolved experiment and network settings without downloading or probing network access. | `--patch <path>`, `--network <yaml>` |
+| `arsi-evaluator inspect <yaml>` | Print resolved experiment and network settings and the `solverRuntime` inspection. Unavailable sources produce a diagnostic and exit code `2`. Offline inspection reports `latest` by default. Warmup and new runs each resolve the release independently. | `--patch <path>`, `--network <yaml>` |
 
 ## Prepare the environment and clean up images
 
@@ -41,6 +41,8 @@ Each row shows the full command. Replace placeholders such as `<yaml>` with actu
 | `arsi-evaluator report <run-dir>` | Rebuild metrics and `report.md` offline from saved results without a model API key. | — |
 
 `--dry-run` and `--resume` are mutually exclusive. [Network retry eligibility](../network-retry.md#commands)
+
+`inspect` and `run --dry-run` check explicit sources offline without running custom builds. `protocol: pending` means installation checks are still required. Use `warmup` when supported by the benchmark. `run --resume` checks the current source. On `SOURCE_CHANGED` restore the original input or start a new run. `retry` reuses retained snapshots and locks for eligible failures. See [Solver configuration](../solvers.md).
 
 ## Tracer
 

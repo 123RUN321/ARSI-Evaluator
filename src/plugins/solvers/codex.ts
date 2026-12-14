@@ -1,3 +1,4 @@
+import type { NativeRuntimeProvider } from "../../runtimes/shared/native-solver-source.js";
 import { parseAgentOptions, type AgentLimits } from "./agent-limits.js";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -44,7 +45,8 @@ export class CodexSolver implements Solver {
   readonly inputModalities = ["text", "image"] as const;
   private readonly endpoint: string;
 
-  constructor(private readonly binding: ServiceBinding, private readonly policy: CodexConfig = {}) {
+  constructor(private readonly binding: ServiceBinding, private readonly policy: CodexConfig = {},
+    private readonly provider?: NativeRuntimeProvider) {
     if (binding.model.api !== "openai-responses") {
       throw new TypeError("codex requires api: openai-responses on its selected service");
     }
@@ -58,12 +60,14 @@ export class CodexSolver implements Solver {
     return [{ name: "node", version: "24.x", platform: "any" }, { name: "shell", version: "any", platform: "any" }];
   }
 
-  runtimeInstallation = codexRuntimeInstallation;
+  runtimeInstallation = (signal: AbortSignal) =>
+    this.provider?.runtimeInstallation(signal) ?? codexRuntimeInstallation(signal);
 
   async provenance(signal: AbortSignal): Promise<SolverProvenance> {
     signal.throwIfAborted();
     return { ...toolPolicyProvenance(this.policy, "codex-native"),
-      ...(this.policy.shellTool === undefined ? {} : { shellTool: this.policy.shellTool }), codexVersion: CODEX_VERSION };
+      ...(this.policy.shellTool === undefined ? {} : { shellTool: this.policy.shellTool }),
+      ...(this.provider ? await this.provider.provenance(signal) : { codexVersion: CODEX_VERSION }) };
   }
 
   async solve(input: PublicTask, session: EnvironmentSession, context: AttemptContext): Promise<SolveResult> {

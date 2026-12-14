@@ -4,9 +4,12 @@ import { readFileSync, writeSync } from "node:fs";
 import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startModelRelay } from "./runtimes/shared/assets/model-relay.mjs";
+import { selectedCli, recordSelectedCli } from "./runtimes/shared/assets/selected-cli.mjs";
 
 const [home, entry] = process.argv.slice(2);
+const { executable, prefix } = selectedCli(import.meta.dirname, entry);
 const input = JSON.parse(readFileSync(0, "utf8"));
+recordSelectedCli(import.meta.dirname, input.outputDir);
 const { apiKey, api, baseUrl, model, maxTokens, contextWindow, reasoningEffort, maxTurns, supportsImages, prompt, token, media, toolPolicy = {} } = input;
 
 // The model loader in CodeBuddy 2.183.0 reads this file independently of --setting-sources.
@@ -53,7 +56,7 @@ try {
   if (toolPolicy.webFetch === "disabled") denied.push("WebFetch");
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CODEBUDDY_|WORKBUDDY_|CLAUDE_|ANTHROPIC_|OTEL_)/iu.test(name)));
   const noProxy = [env.NO_PROXY ?? env.no_proxy, "127.0.0.1"].filter(Boolean).join(",");
-  const child = spawn(process.execPath, [entry,
+  const child = spawn(executable, [...prefix,
     "--print", "--verbose", "--output-format", "stream-json", "--input-format", "stream-json", "--model", model,
     "--setting-sources", "user,project,local",
     ...(toolPolicy.mcp === "disabled" ? ["--strict-mcp-config"] : []),
