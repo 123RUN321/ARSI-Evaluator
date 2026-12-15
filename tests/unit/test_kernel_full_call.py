@@ -1,7 +1,11 @@
 import contextlib
+from functools import partial
+import hashlib
 import importlib.util
 from pathlib import Path
+import random
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -14,7 +18,8 @@ spec.loader.exec_module(precision)
 
 
 class FullCall(unittest.TestCase):
-    def replay(self, mismatch=False, prepare_override=None, candidate='candidate'):
+    def replay(self, mismatch=False, prepare_override=None, candidate='candidate', incumbent=None, input_digest=None,
+               fail_window=None):
         calls = []
         class Event:
             def __init__(self, *, enable_timing):
@@ -25,7 +30,11 @@ class FullCall(unittest.TestCase):
                 assert calls[-1] == 'sync'
                 return 3.5
 
-        npu = SimpleNamespace(Event=Event, synchronize=lambda: calls.append('sync'),
+        def synchronize():
+            calls.append('sync')
+            if fail_window and calls.count('event') == fail_window * 2:
+                raise RuntimeError("device timeout")
+        npu = SimpleNamespace(Event=Event, synchronize=synchronize,
                               is_available=lambda: True, set_device=lambda _: None,
                               manual_seed_all=lambda seed: calls.append(('npu-seed', seed)))
         torch = SimpleNamespace(npu=npu, manual_seed=lambda seed: calls.append(('seed', seed)), inference_mode=contextlib.nullcontext)
@@ -47,9 +56,19 @@ class FullCall(unittest.TestCase):
         request = dict(operation='full-call', candidate='candidate', candidateRoot='root', dataRoot='data',
                        problem='problem', replay='adapter', seeds=[7], caseId='case',
                        warmup=1, repeat=2, rtol=.001, atol=.002, hashes={'adapter': 'sha'})
+        if incumbent is not None:
+            request["recordedTiming"] = dict(profileLayouts=False, incumbent=incumbent)
+            modules["adapter"].isolate_incumbent = lambda source: source + "# isolated"
+            if input_digest is not None:
+                modules["adapter"].replay_input_sha256 = input_digest
+        def load_task(path, _):
+            if Path(path).name == "incumbent.py":
+                random.random()  # Loading the other implementation can consume random numbers.
+                return "incumbent"
+            return modules[path]
         original_load = precision.load_module
         with patch.object(precision, 'verify_hashes'), patch.dict(sys.modules, {'torch': torch, 'torch_npu': SimpleNamespace()}), \
-                patch.object(precision, 'load_task_module', side_effect=lambda path, _: modules[path]), \
+                patch.object(precision, 'load_task_module', side_effect=load_task), \
                 patch.object(precision, 'load_module') as load:
             def fake_load(path, name):
                 if str(path).endswith('strict.py'):
@@ -57,6 +76,54 @@ class FullCall(unittest.TestCase):
                 return original_load(path, name)
             load.side_effect = fake_load
             return precision.evaluate(request), calls
+
+    def paired_replay(self, prepare, input_digest=None, fail_window=None):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "before.py"
+            source.write_text("pass")
+            spec = dict(source=str(source), sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+                        measurementRef="baseline", candidateRef="initial")
+            return self.replay(prepare_override=prepare, incumbent=spec, input_digest=input_digest,
+                               fail_window=fail_window)
+
+    def test_paired_preparation_restarts_the_same_random_streams(self):
+        inputs = []
+        def prepare(implementation, problem, **settings):
+            inputs.append((implementation, random.random()))
+            return [("x", lambda: None, random.random, lambda _: None)]
+
+        result, calls = self.paired_replay(prepare)
+        self.assertEqual(result["status"], "passed")
+        value = random.Random(7).random()
+        self.assertEqual(inputs, [("candidate", value), ("incumbent", value)])
+        self.assertEqual(calls.count(("seed", 7)), 3)
+        self.assertEqual(calls.count(("npu-seed", 7)), 3)
+
+    def test_paired_inputs_are_compared_by_call_before_timing(self):
+        def prepare(implementation, problem, **settings):
+            def unit(name, value):
+                return (name, lambda: None, partial(int, value), lambda _: None)
+            return [unit("first", 1), unit("second", 2 if implementation == "candidate" else 3)]
+
+        def digest(name, invoke):
+            return hashlib.sha256(str(invoke.args[0]).encode()).hexdigest()
+
+        with self.assertRaisesRegex(ValueError, "input.*mismatch.*second"):
+            self.paired_replay(prepare, digest)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.paired_replay(prepare, lambda *_: "invalid")
+        result, _ = self.paired_replay(lambda _, *args, **kw: prepare("same", *args, **kw), digest)
+        self.assertEqual(result["status"], "passed")
+
+    def test_paired_sync_errors_identify_the_window_without_assigning_fault(self):
+        def prepare(*args, **kwargs):
+            return [("x", lambda: None, lambda: None, lambda _: None)]
+
+        for window, phase, index, order, arm in [(1, "warmup", 1, "AB", "A"), (4, "measure", 1, "AB", "B"),
+                                                 (5, "measure", 2, "BA", "B")]:
+            message = f"phase={phase} iteration={index} order={order} arm={arm} stage=synchronize.*device timeout"
+            with self.subTest(window=window), self.assertRaisesRegex(RuntimeError, message):
+                self.paired_replay(prepare, fail_window=window)
 
     def test_in_place_reset_and_all_recorded_calls_share_each_event_window(self):
         result, calls = self.replay()
@@ -129,8 +196,6 @@ class RecordedTiming(unittest.TestCase):
         return case
 
     def test_profiler_unavailable_on_entry_keeps_completed_replay(self):
-        import tempfile
-
         @contextlib.contextmanager
         def unsupported():
             raise NotImplementedError("profiling unsupported")
@@ -143,8 +208,6 @@ class RecordedTiming(unittest.TestCase):
         self.assertEqual(case["samplesMs"], [2] * 20)
 
     def test_profiler_device_and_capture_failures_propagate(self):
-        import tempfile
-
         @contextlib.contextmanager
         def capture(failure):
             if failure == "start":
@@ -158,9 +221,7 @@ class RecordedTiming(unittest.TestCase):
                     self.profile_replay(directory, capture(stage))
 
     def test_layout_trace_requires_one_match_in_each_invocation(self):
-        import hashlib
         import json
-        import tempfile
 
         def run(directory, first, second, missing_trace=False):
             kernels = {"x": first, "y": second}
@@ -212,7 +273,6 @@ class RecordedTiming(unittest.TestCase):
             self.assertEqual([row["deviceTrace"]["durationUs"] for row in case["layouts"]], [6, 9])
 
     def test_optional_profiler_isolated_from_scoring_and_device_failure(self):
-        import tempfile
         from recorded_timing import measure
 
         event = SimpleNamespace(record=lambda: None, elapsed_time=lambda _: 2)
@@ -247,8 +307,6 @@ class RecordedTiming(unittest.TestCase):
 
     def test_interleaves_verified_calls_and_diagnoses_only_representatives(self):
         from recorded_timing import measure
-        import hashlib
-        import tempfile
         events = []
         class Event:
             def __init__(self, **kwargs):
@@ -266,7 +324,8 @@ class RecordedTiming(unittest.TestCase):
                         lambda _: events.append("verify-" + key))
             return [unit(key) for key in ("1", "2", "3")]
 
-        torch = SimpleNamespace(npu=SimpleNamespace(Event=Event, synchronize=lambda: None))
+        torch = SimpleNamespace(manual_seed=lambda _: None,
+                                npu=SimpleNamespace(Event=Event, synchronize=lambda: None, manual_seed_all=lambda _: None))
         adapter = SimpleNamespace(isolate_incumbent=lambda raw: raw + "#distinct",
                                   prepare_calls=lambda *a, **kw: units("A"),
                                   layout_key=lambda _, key: "narrow" if key == "3" else "wide")

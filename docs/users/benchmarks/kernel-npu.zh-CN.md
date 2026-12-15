@@ -295,6 +295,10 @@ SDK 拥有运行资产、依赖和 prepare/build 生命周期。契约与计时�
 
 配对时在 recordedTiming 内增加 `incumbent: { source: incumbent.py, measurementRef: m1, candidateRef: c1 }`。锁定的适配器须实现 `isolate_incumbent(source)`，返回全局入口已隔离的等价源码。两路先按相同顺序独立验精度。预热和正式阶段均从 AB 开始，交替执行 AB 与 BA。复位计入窗口。采纳时使用同一份回执里的两路均值。
 
+配对时，SDK 在两版各自执行 `prepare_calls` 前重设 Python、PyTorch 和 NPU 的随机种子。请使用冻结输入，或自行固定其他随机数生成器的种子。动态生成输入的适配器可实现 `replay_input_sha256(invocation_id, invoke)`，对准备好的输入值和布局计算 SHA-256，返回小写十六进制字符串。计算时不要执行算子或纳入输出缓冲区。用 `bind_candidate_call` 绑定的调用可从 `invoke.args` 和 `invoke.keywords` 读取参数。回调未返回有效摘要或两版摘要不同，评测会在计时前停止。未实现回调时，适配器须自行保证输入值一致。
+
+计时出错时记录预热或正式阶段、从 1 开始的轮次、执行顺序、版本（A 为当前版本，B 为候选）和出错环节。这些信息只标识观察到错误的位置，异步故障可能发生得更早。
+
 缺少布局回调或无法识别布局时，回执记录 `layoutUnavailable`。初始化时缺少 profiler 支持则记录 `layoutTrace.status` 为 `unavailable`。这两种情况都保留已完成的计时样本。执行调用时发生设备故障仍判为评测失败。
 
 启用布局诊断时，适配器还可以提供 `matches_layout_kernel(name, kind)` 筛选设备记录。profiler 在同一次 CPU 和 NPU 采集中，将每个代表的复位和调用分成两个步骤。SDK 通过 `trace_view.json` 中的启动关系，将 `kernel_details.csv` 的设备记录关联到实际调用。每个代表调用须恰好命中一个设备 kernel，且所有命中记录位于同一条设备流，时间戳互不重复。关联证据缺失或有歧义时，`layoutTrace.status` 为 `unavailable`。设备和采集故障仍会终止评测。

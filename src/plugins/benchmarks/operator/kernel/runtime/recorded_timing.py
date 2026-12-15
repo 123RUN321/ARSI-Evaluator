@@ -6,21 +6,32 @@ import hashlib
 import io
 import math
 import os
+import random
+import re
 import tempfile
 import time
 from contextlib import ExitStack
 from pathlib import Path
 
 
-def _window(torch, units, positive):
-    start, end = (torch.npu.Event(enable_timing=True) for _ in range(2))
-    start.record()
-    for _, reset, invoke, _ in units:
-        reset()
-        invoke()
-    end.record()
-    torch.npu.synchronize()
-    return positive(start.elapsed_time(end))
+def _window(torch, units, positive, context):
+    stage = "submit"
+    try:
+        start, end = (torch.npu.Event(enable_timing=True) for _ in range(2))
+        start.record()
+        for _, reset, invoke, _ in units:
+            reset()
+            invoke()
+        end.record()
+        stage = "synchronize"
+        torch.npu.synchronize()
+        stage = "elapsed"
+        return positive(start.elapsed_time(end))
+    except Exception as exc:
+        if not context:
+            raise
+        # Async faults can surface later. Identify the window without assigning blame.
+        raise RuntimeError(f"Paired replay {context} stage={stage}: {type(exc).__name__}: {exc}") from exc
 
 
 def _groups(units, key_for):
@@ -150,7 +161,26 @@ def _profile(torch, layouts, units, matches, directory):
     return {"status": "completed", "sha256": checksum}
 
 
-def _incumbent(spec, adapter, problem, case, load, directory, torch):
+def prepare_paired_calls(adapter, implementation, problem, case, torch):
+    """Restart input generation after each implementation has been loaded."""
+    seed = case["seed"]
+    random.seed(seed)
+    torch.manual_seed(seed)
+    torch.npu.manual_seed_all(seed)
+    units = list(adapter.prepare_calls(implementation, problem, case_id=case["caseId"], seed=seed,
+                                       rtol=case["rtol"], atol=case["atol"]))
+    # Only the adapter knows which arguments are inputs and which are output buffers.
+    digests = {}
+    if hasattr(adapter, "replay_input_sha256"):
+        for name, _, invoke, _ in units:
+            digest = adapter.replay_input_sha256(name, invoke)
+            if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                raise ValueError(f"Invalid replay input SHA-256 for invocation {name}")
+            digests[name] = digest
+    return units, digests
+
+
+def _incumbent(spec, adapter, problem, case, load, directory, torch, candidate_inputs):
     path = Path(spec["source"])
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != spec["sha256"]:
@@ -162,10 +192,12 @@ def _incumbent(spec, adapter, problem, case, load, directory, torch):
     private = Path(directory) / "incumbent.py"
     private.write_text(source, encoding="utf-8")
     incumbent = load(private, private.parent)
-    units = list(adapter.prepare_calls(incumbent, problem, case_id=case["caseId"], seed=case["seed"],
-                                       rtol=case["rtol"], atol=case["atol"]))
+    units, inputs = prepare_paired_calls(adapter, incumbent, problem, case, torch)
     if [u[0] for u in units] != case["invocationIds"]:
         raise ValueError("Incumbent replay order mismatch")
+    for name in case["invocationIds"]:
+        if inputs.get(name) != candidate_inputs.get(name):
+            raise ValueError(f"Paired input digest mismatch for invocation {name}")
     for _, reset, invoke, verify in units:
         reset()
         result = invoke()
@@ -174,13 +206,15 @@ def _incumbent(spec, adapter, problem, case, load, directory, torch):
     return units, hashlib.sha256(source.encode()).hexdigest()
 
 
-def measure(options, torch, units, adapter, problem, case, load, positive, profile_root=Path(".")):
+def measure(options, torch, units, adapter, problem, case, load, positive, profile_root=Path("."), *,
+            candidate_inputs=None):
     """Start paired timing only after both implementations pass every recorded precision check."""
     spec = options.get("incumbent")
     with tempfile.TemporaryDirectory() as directory:
         arms = {"B": units}
         if spec:
-            arms["A"], runtime_hash = _incumbent(spec, adapter, problem, case, load, directory, torch)
+            arms["A"], runtime_hash = _incumbent(spec, adapter, problem, case, load, directory, torch,
+                                                 candidate_inputs or {})
             case["paired"] = {k: spec[k] for k in ("measurementRef", "candidateRef", "sha256")}
             case["paired"].update(runtimeSha256=runtime_hash, order=[], warmupOrder=[], samplesMs=[], warmupSamplesMs=[])
         case["warmupSamplesMs"] = []
@@ -193,7 +227,12 @@ def measure(options, torch, units, adapter, problem, case, load, positive, profi
                     case["paired"][sequence].append(order)
                 for arm in order if spec else "B":
                     target = case if arm == "B" else case["paired"]
-                    target[samples].append(_window(torch, arms[arm], positive))
+                    context = None
+                    if spec:
+                        phase = "warmup" if sequence == "warmupOrder" else "measure"
+                        context = (f"incumbent={spec['sha256']} phase={phase} iteration={index + 1} "
+                                   f"order={order} arm={arm}")
+                    target[samples].append(_window(torch, arms[arm], positive, context))
         for item in [case, case["paired"]] if spec else [case]:
             item["meanMs"] = sum(item["samplesMs"]) / case["repeat"]
         if options["profileLayouts"]:
